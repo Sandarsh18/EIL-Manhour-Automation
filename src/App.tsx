@@ -7,12 +7,17 @@ import {
   JobReconciliationSummary,
   ReviewItem,
   ColumnMappingField,
+  SavedProjectSourceInfo,
+  RollupPeriodMode,
+  QuarterNumber,
 } from './types/eil.ts';
 import { EilApi } from './services/api.ts';
+import { buildProjectSourceInfo, getQuarterForMonth } from '../server/shortfallRollup.ts';
 import { Header } from './components/Header.tsx';
 import { Step1UploadView } from './components/Step1UploadView.tsx';
 import { Step3JobSelectView } from './components/Step3JobSelectView.tsx';
 import { Step3ReviewDownloadView } from './components/Step3ReviewDownloadView.tsx';
+import { ShortfallReportsView } from './components/ShortfallReportsView.tsx';
 import { ColumnMappingDrawer } from './components/ColumnMappingDrawer.tsx';
 import { SaveProjectModal, LoadProjectModal } from './components/ProjectModal.tsx';
 import { getCurrentMonthInTimeZone, getLocalTimeZone } from './utils/timezoneMonth.ts';
@@ -31,6 +36,7 @@ export default function App() {
   const detectedTimeZone = getLocalTimeZone();
   const currentTimezoneMonth = getCurrentMonthInTimeZone(detectedTimeZone);
 
+  const [activeView, setActiveView] = useState<'WORKFLOW' | 'REPORTS'>('WORKFLOW');
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [maxUnlockedStep, setMaxUnlockedStep] = useState<number>(1);
   const [evaluationMonth, setEvaluationMonth] = useState<string>(currentTimezoneMonth);
@@ -48,6 +54,7 @@ export default function App() {
   });
 
   const [reconciliation, setReconciliation] = useState<JobReconciliationSummary | null>(null);
+  const [sourceInfo, setSourceInfo] = useState<SavedProjectSourceInfo | null>(null);
   const [selectedJobs, setSelectedJobs] = useState<string[]>([]);
   const [reviewItems, setReviewItems] = useState<Record<string, ReviewItem>>({});
 
@@ -89,6 +96,7 @@ export default function App() {
       setWorkbooks({ excel1: null, excel2: null, excel3: null });
       setReviewItems({});
       setReconciliation(null);
+      setSourceInfo(null);
       setSelectedJobs([]);
       setCurrentStep(1);
       setMaxUnlockedStep(1);
@@ -120,10 +128,12 @@ export default function App() {
 
       const updatedMappings = await EilApi.getMappings();
       setMappings(updatedMappings);
+      setSourceInfo(buildProjectSourceInfo(nextWorkbooks, updatedMappings));
 
       setReconciliation(null);
       setSelectedJobs([]);
       setReviewItems({});
+      setActiveProject(null);
       setMaxUnlockedStep(1);
 
       showToast('success', `Uploaded ${meta.fileName}`);
@@ -141,6 +151,7 @@ export default function App() {
 
       const updatedMappings = await EilApi.getMappings();
       setMappings(updatedMappings);
+      setSourceInfo(buildProjectSourceInfo(nextWorkbooks, updatedMappings));
 
       setReconciliation(null);
       setSelectedJobs([]);
@@ -159,9 +170,11 @@ export default function App() {
       await EilApi.resetWorkbooks();
       setWorkbooks({ excel1: null, excel2: null, excel3: null });
       setReconciliation(null);
+      setSourceInfo(null);
       setSelectedJobs([]);
       setReviewItems({});
       setActiveProject(null);
+      setActiveView('WORKFLOW');
       setCurrentStep(1);
       setMaxUnlockedStep(1);
       showToast('success', 'All uploaded files cleared.');
@@ -178,6 +191,7 @@ export default function App() {
     try {
       const updated = await EilApi.updateMapping(type, sheetName, fields);
       setMappings(updated);
+      setSourceInfo(buildProjectSourceInfo(workbooks, updated));
 
       // Re-run active step in place so column fixes immediately refresh fetched data without losing progress
       if (currentStep >= 2 && hasValidSource(workbooks)) {
@@ -228,8 +242,10 @@ export default function App() {
 
       const recon = await EilApi.reconcileJobs(evaluationMonth);
       setReconciliation(recon);
+      setSourceInfo(buildProjectSourceInfo(workbooks, mappings));
       setSelectedJobs([]);
       setReviewItems({});
+      setActiveView('WORKFLOW');
       setCurrentStep(2);
       setMaxUnlockedStep(2);
       EilApi.syncWorkflowStep(2, evaluationMonth).catch(console.error);
@@ -242,8 +258,9 @@ export default function App() {
 
   const handleSelectedJobsChange = (jobs: string[]) => {
     setSelectedJobs(jobs);
-    setReviewItems({});
-    setMaxUnlockedStep(2);
+    if (Object.keys(reviewItems || {}).length === 0) {
+      setMaxUnlockedStep(2);
+    }
   };
 
   // Step 2 -> Step 3 (Calculate strictly selected jobs & jump directly to Review & Download)
@@ -257,7 +274,7 @@ export default function App() {
       await EilApi.runRuleAnalysis(selectedJobs, evaluationMonth);
       const rev = await EilApi.getReviewItems();
       setReviewItems(rev);
-      setActiveProject(null);
+      setActiveView('WORKFLOW');
       setCurrentStep(3);
       setMaxUnlockedStep(3);
       EilApi.syncWorkflowStep(3, evaluationMonth).catch(console.error);
@@ -288,6 +305,17 @@ export default function App() {
     }
   };
 
+  const triggerBlobDownload = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleDownloadExcel = async (): Promise<string | null> => {
     setIsProcessing(true);
     try {
@@ -296,19 +324,34 @@ export default function App() {
       const fileName =
         blobName || report?.generatedOutput?.fileName || `EIL_Manhour_${evaluationMonth}.xlsx`;
 
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-
+      triggerBlobDownload(blob, fileName);
       showToast('success', `Downloaded ${fileName}`);
       return fileName;
     } catch (err: any) {
       showToast('error', err.message || 'Could not generate Excel file.');
+      return null;
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleExportShortfallExcel = async (params: {
+    mode: RollupPeriodMode;
+    year: number;
+    quarter: QuarterNumber;
+    monthProjectOverrides: Record<string, string | null>;
+  }): Promise<string | null> => {
+    setIsProcessing(true);
+    try {
+      const { blob, fileName } = await EilApi.exportShortfallReportBlob({
+        ...params,
+        projects,
+      });
+      triggerBlobDownload(blob, fileName);
+      showToast('success', `Downloaded ${fileName}`);
+      return fileName;
+    } catch (err: any) {
+      showToast('error', err.message || 'Could not export shortfall report.');
       return null;
     } finally {
       setIsProcessing(false);
@@ -343,7 +386,7 @@ export default function App() {
     }
   };
 
-  // Saved Projects (Final Review & Download Snapshots)
+  // Saved Projects (Step 2 Fetched Info + Step 3 Review & Download)
   const handleSaveProject = async (name: string, description: string) => {
     try {
       const saved = await EilApi.saveProject(name, description);
@@ -354,7 +397,13 @@ export default function App() {
         name: saved.name,
         savedAt: saved.savedAt || saved.createdAt,
       });
-      showToast('success', `Saved "${saved.name}"`);
+      if (saved.sourceInfo) {
+        setSourceInfo(saved.sourceInfo);
+      }
+      if (saved.reconciliation) {
+        setReconciliation(saved.reconciliation);
+      }
+      showToast('success', `Saved "${saved.name}" (Step 2 + Step 3)`);
     } catch (err: any) {
       showToast('error', err.message || 'Could not save project.');
       throw err;
@@ -400,7 +449,20 @@ export default function App() {
           : Object.keys(safeRev);
       setSelectedJobs(restoredSelected);
 
-      if (hasValidSource(restoredWorkbooks)) {
+      // Restore Step 2 fetched provenance and reconciliation
+      const restoredSourceInfo =
+        proj.sourceInfo ||
+        session?.sourceInfo ||
+        (hasValidSource(restoredWorkbooks)
+          ? buildProjectSourceInfo(restoredWorkbooks, session?.mappings)
+          : null);
+      setSourceInfo(restoredSourceInfo);
+
+      if (proj.reconciliation) {
+        setReconciliation(proj.reconciliation);
+      } else if (session?.reconciliation) {
+        setReconciliation(session.reconciliation);
+      } else if (hasValidSource(restoredWorkbooks)) {
         const recon = await EilApi.reconcileJobs(targetMonth);
         setReconciliation(recon);
       } else {
@@ -408,7 +470,9 @@ export default function App() {
       }
 
       const hasRev = Object.keys(safeRev).length > 0;
-      const mappedStep = hasRev ? 3 : hasValidSource(restoredWorkbooks) ? 2 : 1;
+      const hasStep2 = Boolean(proj.reconciliation || session?.reconciliation || hasValidSource(restoredWorkbooks));
+      const mappedStep = hasRev ? 3 : hasStep2 ? 2 : 1;
+      setActiveView('WORKFLOW');
       setCurrentStep(mappedStep);
       setMaxUnlockedStep(mappedStep);
       setActiveProject({
@@ -437,25 +501,41 @@ export default function App() {
   };
 
   const hasAnyWorkbook = Boolean(workbooks.excel1 || workbooks.excel2 || workbooks.excel3);
+  const canOpenStep2 = hasValidSource(workbooks) || Boolean(reconciliation);
   const reviewItemsCount = Object.keys(reviewItems || {}).length;
   const reviewTotalManhours = (Object.values(reviewItems || {}) as ReviewItem[]).reduce(
     (sum, item) => sum + (Number(item.total) || 0),
     0
   );
 
+  // Derive default Calendar Year & Quarter from evaluationMonth
+  const [defaultYear, defaultQuarter] = (() => {
+    const m = (evaluationMonth || currentTimezoneMonth).match(/^(\d{4})-(\d{2})$/);
+    if (m) {
+      const yr = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      return [yr, getQuarterForMonth(mo)] as const;
+    }
+    const now = new Date();
+    return [now.getFullYear(), getQuarterForMonth(now.getMonth() + 1)] as const;
+  })();
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900">
       <Header
+        activeView={activeView}
         currentStep={currentStep}
         maxUnlockedStep={maxUnlockedStep}
         onSelectStep={(step) => {
           if (step > maxUnlockedStep) return;
-          if (step === 2 && !hasValidSource(workbooks)) {
+          setActiveView('WORKFLOW');
+          if (step === 2 && !canOpenStep2) {
             setCurrentStep(1);
             return;
           }
           setCurrentStep(step);
         }}
+        onSelectReports={() => setActiveView('REPORTS')}
         evaluationMonth={evaluationMonth}
         detectedTimeZone={detectedTimeZone}
         currentTimezoneMonth={currentTimezoneMonth}
@@ -487,52 +567,70 @@ export default function App() {
 
       {/* Main Workspace */}
       <main className="flex-1 w-full px-4 sm:px-6 py-8">
-        {currentStep === 1 && (
-          <Step1UploadView
-            workbooks={workbooks}
-            mappings={mappings}
-            onUpload={handleUpload}
-            onDelete={handleDelete}
-            onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
-            onProceed={handleProceedToSelectJobs}
-            isProcessing={isProcessing}
+        {activeView === 'REPORTS' ? (
+          <ShortfallReportsView
+            projects={projects}
+            defaultYear={defaultYear}
+            defaultQuarter={defaultQuarter}
+            onOpenProject={handleLoadProject}
+            onExportExcel={handleExportShortfallExcel}
+            onBackToWorkflow={() => setActiveView('WORKFLOW')}
+            isExporting={isProcessing}
           />
-        )}
+        ) : (
+          <>
+            {currentStep === 1 && (
+              <Step1UploadView
+                workbooks={workbooks}
+                mappings={mappings}
+                onUpload={handleUpload}
+                onDelete={handleDelete}
+                onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
+                onProceed={handleProceedToSelectJobs}
+                isProcessing={isProcessing}
+              />
+            )}
 
-        {currentStep === 2 && (
-          <Step3JobSelectView
-            reconciliation={reconciliation}
-            selectedJobs={selectedJobs}
-            evaluationMonth={evaluationMonth}
-            onSelectedJobsChange={handleSelectedJobsChange}
-            onSwitchMonth={handleEvaluationMonthChange}
-            onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
-            onBack={() => setCurrentStep(1)}
-            onProceed={handleCalculateSelected}
-            isRunning={isProcessing}
-          />
-        )}
+            {currentStep === 2 && (
+              <Step3JobSelectView
+                reconciliation={reconciliation}
+                selectedJobs={selectedJobs}
+                evaluationMonth={evaluationMonth}
+                sourceInfo={sourceInfo}
+                activeProjectName={activeProject?.name || null}
+                canRecalculate={hasValidSource(workbooks)}
+                onSelectedJobsChange={handleSelectedJobsChange}
+                onSwitchMonth={handleEvaluationMonthChange}
+                onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
+                onGoToReview={reviewItemsCount > 0 ? () => setCurrentStep(3) : undefined}
+                onBack={() => setCurrentStep(1)}
+                onProceed={handleCalculateSelected}
+                isRunning={isProcessing}
+              />
+            )}
 
-        {currentStep === 3 && (
-          <Step3ReviewDownloadView
-            reviewItems={reviewItems}
-            evaluationMonth={evaluationMonth}
-            suggestedEvaluationMonth={reconciliation?.suggestedEvaluationMonth}
-            activeProjectName={activeProject?.name || null}
-            activeProjectSavedAt={activeProject?.savedAt || null}
-            hasSourceWorkbooks={hasValidSource(workbooks)}
-            onUpdateItem={handleUpdateReviewItem}
-            onDeleteItem={handleDeleteReviewItem}
-            onDownloadExcel={handleDownloadExcel}
-            onOpenSaveModal={() => setIsSaveModalOpen(true)}
-            onRenameActiveProject={
-              activeProject ? (newName) => handleRenameProject(activeProject.id, newName) : undefined
-            }
-            onSwitchMonth={handleEvaluationMonthChange}
-            onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
-            onBack={() => setCurrentStep(hasValidSource(workbooks) ? 2 : 1)}
-            isDownloading={isProcessing}
-          />
+            {currentStep === 3 && (
+              <Step3ReviewDownloadView
+                reviewItems={reviewItems}
+                evaluationMonth={evaluationMonth}
+                suggestedEvaluationMonth={reconciliation?.suggestedEvaluationMonth}
+                activeProjectName={activeProject?.name || null}
+                activeProjectSavedAt={activeProject?.savedAt || null}
+                hasSourceWorkbooks={hasValidSource(workbooks)}
+                onUpdateItem={handleUpdateReviewItem}
+                onDeleteItem={handleDeleteReviewItem}
+                onDownloadExcel={handleDownloadExcel}
+                onOpenSaveModal={() => setIsSaveModalOpen(true)}
+                onRenameActiveProject={
+                  activeProject ? (newName) => handleRenameProject(activeProject.id, newName) : undefined
+                }
+                onSwitchMonth={handleEvaluationMonthChange}
+                onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
+                onBack={() => setCurrentStep(canOpenStep2 ? 2 : 1)}
+                isDownloading={isProcessing}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -552,7 +650,9 @@ export default function App() {
         onSave={handleSaveProject}
         evaluationMonth={evaluationMonth}
         jobCount={reviewItemsCount}
+        discoveredJobCount={reconciliation?.totalJobs}
         totalManhours={reviewTotalManhours}
+        sourceInfo={sourceInfo}
         hasReviewData={reviewItemsCount > 0}
       />
 
@@ -563,7 +663,9 @@ export default function App() {
         onLoad={handleLoadProject}
         onRename={handleRenameProject}
         onDelete={handleDeleteProject}
+        onOpenReports={() => setActiveView('REPORTS')}
       />
     </div>
   );
 }
+

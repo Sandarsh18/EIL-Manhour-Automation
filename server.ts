@@ -3,8 +3,10 @@ import path from 'path';
 import multer from 'multer';
 import { createServer as createViteServer } from 'vite';
 import { ProjectStorage } from './server/storage.ts';
-import { WorkbookType } from './server/types.ts';
+import { WorkbookType, RollupPeriodMode, QuarterNumber } from './server/types.ts';
 import { EilDateParser } from './server/dateParser.ts';
+import { ExcelService } from './server/excelService.ts';
+import { computeShortfallRollup } from './server/shortfallRollup.ts';
 
 const app = express();
 const PORT = 3000;
@@ -398,6 +400,45 @@ app.post('/api/projects/load/:id', (req, res) => {
 app.delete('/api/projects/:id', (req, res) => {
   ProjectStorage.deleteProject(req.params.id);
   res.json({ success: true, message: 'Project deleted' });
+});
+
+// 9b. Quarterly & Yearly Shortfall Rollup Excel Export
+app.post('/api/reports/shortfall/export', async (req, res) => {
+  try {
+    const mode: RollupPeriodMode = req.body?.mode === 'YEARLY' ? 'YEARLY' : 'QUARTERLY';
+    const year = Number(req.body?.year) || new Date().getFullYear();
+    const rawQ = Number(req.body?.quarter);
+    const quarter: QuarterNumber = rawQ === 1 || rawQ === 2 || rawQ === 3 || rawQ === 4 ? rawQ : 1;
+    const monthProjectOverrides =
+      req.body?.monthProjectOverrides && typeof req.body.monthProjectOverrides === 'object'
+        ? req.body.monthProjectOverrides
+        : {};
+
+    const projects = ProjectStorage.listProjects();
+    const rollup = computeShortfallRollup({
+      mode,
+      year,
+      quarter,
+      projects,
+      monthProjectOverrides,
+    });
+
+    const { buffer, fileName } = await ExcelService.generateShortfallRollupWorkbook(rollup);
+    const nodeBuffer = Buffer.from(buffer);
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.send(nodeBuffer);
+  } catch (err: any) {
+    console.error('Shortfall report export error:', err);
+    res.status(500).json({
+      success: false,
+      error: err.message || 'Could not generate shortfall consolidation Excel workbook.',
+    });
+  }
 });
 
 // 10. Date parsing & OCS window check utility

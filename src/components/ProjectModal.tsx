@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { X, Save, FolderOpen, Trash2, Check, AlertCircle, Pencil } from 'lucide-react';
-import { SavedProject } from '../types/eil.ts';
+import { X, Save, FolderOpen, Trash2, Check, AlertCircle, Pencil, BarChart3 } from 'lucide-react';
+import { SavedProject, SavedProjectSourceInfo } from '../types/eil.ts';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -28,13 +28,23 @@ function fmtNum(val: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
 }
 
+function formatSourceSummary(sourceInfo?: SavedProjectSourceInfo | null): string[] {
+  const parts: string[] = [];
+  if (sourceInfo?.excel1) parts.push(`${sourceInfo.excel1.fileName}${sourceInfo.excel1.selectedSheet ? ` [${sourceInfo.excel1.selectedSheet}]` : ''}`);
+  if (sourceInfo?.excel2) parts.push(`${sourceInfo.excel2.fileName}${sourceInfo.excel2.selectedSheet ? ` [${sourceInfo.excel2.selectedSheet}]` : ''}`);
+  if (sourceInfo?.excel3) parts.push(`${sourceInfo.excel3.fileName}`);
+  return parts;
+}
+
 interface SaveModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (name: string, description: string) => Promise<void>;
   evaluationMonth: string;
   jobCount: number;
+  discoveredJobCount?: number;
   totalManhours: number;
+  sourceInfo?: SavedProjectSourceInfo | null;
   hasReviewData: boolean;
 }
 
@@ -44,7 +54,9 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({
   onSave,
   evaluationMonth,
   jobCount,
+  discoveredJobCount,
   totalManhours,
+  sourceInfo = null,
   hasReviewData,
 }) => {
   const [name, setName] = useState('');
@@ -95,7 +107,7 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
             <Save className="w-4 h-4 text-blue-700" />
-            <span>Save Final Review Snapshot</span>
+            <span>Save Monthly Project</span>
           </div>
           <button
             type="button"
@@ -112,8 +124,7 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <span>
-                Only the finalized Step 3 (Review &amp; Download) table is saved. Select jobs and
-                calculate manhours first to save a snapshot.
+                Select jobs in Step 2 and calculate manhours in Step 3 before saving a monthly project.
               </span>
             </div>
           )}
@@ -126,16 +137,27 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({
           )}
 
           {hasReviewData && (
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums pb-1 border-b border-slate-100">
-              <span>Date: {todayLabel}</span>
-              <span aria-hidden="true">·</span>
-              <span>{formatMonthShort(evaluationMonth)}</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {jobCount} job{jobCount === 1 ? '' : 's'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono font-medium text-slate-700">{fmtNum(totalManhours)} MH</span>
+            <div className="space-y-1.5 pb-2 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums">
+                <span>Date: {todayLabel}</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatMonthShort(evaluationMonth)}</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {jobCount}
+                  {discoveredJobCount && discoveredJobCount > jobCount
+                    ? ` of ${discoveredJobCount}`
+                    : ''}{' '}
+                  job{jobCount === 1 ? '' : 's'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono font-medium text-slate-700">{fmtNum(totalManhours)} MH</span>
+              </div>
+              {formatSourceSummary(sourceInfo).length > 0 && (
+                <div className="text-[11px] text-slate-500 truncate">
+                  Fetched: {formatSourceSummary(sourceInfo).join(' · ')}
+                </div>
+              )}
             </div>
           )}
 
@@ -149,12 +171,12 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({
               value={name}
               onChange={(e) => setName(e.target.value)}
               disabled={!hasReviewData}
-              placeholder="e.g. IOCL Panipat Review — Nov 2026"
+              placeholder="e.g. EIL Monthly Manhour — Nov 2026"
               className="w-full text-sm px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none disabled:bg-slate-50 disabled:text-slate-400"
               autoFocus
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              Saves the Review &amp; Download table (including Assigned WH and Shortfall) with today&apos;s date. You can rename it anytime later.
+              Saves Step 2 (fetched jobs, source info &amp; files for recalculation) + Step 3 (Review, Assigned WH &amp; Shortfall) for Quarterly &amp; Yearly rollups.
             </p>
           </div>
 
@@ -188,7 +210,7 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({
               className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              <span>{isSaving ? 'Saving...' : 'Save Review'}</span>
+              <span>{isSaving ? 'Saving...' : 'Save Project'}</span>
             </button>
           </div>
         </form>
@@ -204,6 +226,7 @@ interface LoadModalProps {
   onLoad: (id: string) => Promise<void>;
   onRename: (id: string, newName: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onOpenReports?: () => void;
 }
 
 export const LoadProjectModal: React.FC<LoadModalProps> = ({
@@ -213,6 +236,7 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
   onLoad,
   onRename,
   onDelete,
+  onOpenReports,
 }) => {
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -263,7 +287,7 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
           <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
             <FolderOpen className="w-4 h-4 text-blue-700" />
-            <span>Saved Review Projects</span>
+            <span>Saved Monthly Projects</span>
           </div>
           <button
             type="button"
@@ -380,6 +404,12 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
                           </>
                         )}
                       </div>
+
+                      {formatSourceSummary(proj.sourceInfo).length > 0 && (
+                        <div className="text-[11px] text-slate-500 mt-1 truncate">
+                          Fetched: {formatSourceSummary(proj.sourceInfo).join(' · ')}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -389,7 +419,7 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
                         disabled={loadingId === proj.id || isRenaming}
                         className="h-8 px-3.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
                       >
-                        {loadingId === proj.id ? 'Opening...' : 'Open Review'}
+                        {loadingId === proj.id ? 'Opening...' : 'Open Project'}
                       </button>
                       <button
                         type="button"
@@ -409,7 +439,22 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
           )}
         </div>
 
-        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+          {onOpenReports ? (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenReports();
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Quarterly &amp; Yearly Shortfall</span>
+            </button>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             onClick={onClose}

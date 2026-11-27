@@ -12,6 +12,9 @@ import {
   GeneratedOutputMetadata,
   ReportMetadata,
   OutputFileMetadata,
+  SavedProjectSourceInfo,
+  RollupPeriodMode,
+  QuarterNumber,
 } from '../types/eil.ts';
 import {
   ExcelService,
@@ -19,6 +22,7 @@ import {
   isValidJobNumber,
 } from '../../server/excelService.ts';
 import { EilDateParser } from '../../server/dateParser.ts';
+import { buildProjectSourceInfo, computeShortfallRollup } from '../../server/shortfallRollup.ts';
 import { getCurrentMonthInTimeZone } from '../utils/timezoneMonth.ts';
 
 const PROJECTS_STORAGE_KEY = 'eil_audit_saved_projects_v2';
@@ -117,6 +121,8 @@ export class LocalEilEngine {
   private static currentStep: number = 1;
   private static evaluationMonth: string = getCurrentMonthInTimeZone();
   private static selectedJobs: string[] = [];
+  private static lastReconciliation: JobReconciliationSummary | null = null;
+  private static activeSourceInfo: SavedProjectSourceInfo | null = null;
   private static calculations: Record<string, JobCalculationResult> = {};
   private static reviewItems: Record<string, ReviewItem> = {};
   private static outputReport: OutputValidationReport | null = null;
@@ -178,6 +184,8 @@ export class LocalEilEngine {
     }
 
     // Invalidate downstream state when a source workbook is uploaded or replaced
+    this.lastReconciliation = null;
+    this.activeSourceInfo = buildProjectSourceInfo(this.workbooksState, this.mappingsState);
     this.calculations = {};
     this.reviewItems = {};
     this.outputReport = null;
@@ -192,6 +200,8 @@ export class LocalEilEngine {
     this.workbooksState[type] = null;
     this.rawBuffers.delete(type);
     delete this.mappingsState[type];
+    this.lastReconciliation = null;
+    this.activeSourceInfo = buildProjectSourceInfo(this.workbooksState, this.mappingsState);
     this.calculations = {};
     this.reviewItems = {};
     this.outputReport = null;
@@ -206,6 +216,8 @@ export class LocalEilEngine {
     this.mappingsState = {};
     this.currentStep = 1;
     this.selectedJobs = [];
+    this.lastReconciliation = null;
+    this.activeSourceInfo = null;
     this.calculations = {};
     this.reviewItems = {};
     this.outputReport = null;
@@ -236,6 +248,8 @@ export class LocalEilEngine {
       validationWarnings: warnings,
     };
 
+    this.lastReconciliation = null;
+    this.activeSourceInfo = buildProjectSourceInfo(this.workbooksState, this.mappingsState);
     this.calculations = {};
     this.reviewItems = {};
     this.outputReport = null;
@@ -293,6 +307,8 @@ export class LocalEilEngine {
 
     const validSet = new Set(summary.jobs.map((j) => j.jobNumber));
     this.selectedJobs = this.selectedJobs.filter((j) => validSet.has(j));
+    this.lastReconciliation = summary;
+    this.activeSourceInfo = buildProjectSourceInfo(this.workbooksState, mappings);
     return summary;
   }
 
@@ -601,6 +617,8 @@ export class LocalEilEngine {
     return {
       workbooks: this.getWorkbooksState(),
       mappings: this.getMappingsState(),
+      reconciliation: this.lastReconciliation,
+      sourceInfo: this.activeSourceInfo,
       currentStep: this.currentStep,
       evaluationMonth: this.evaluationMonth,
       selectedJobs: [...this.selectedJobs],
@@ -665,6 +683,89 @@ export class LocalEilEngine {
       }
     }
 
+    let reconciliationSnapshot: JobReconciliationSummary | null = this.lastReconciliation
+      ? JSON.parse(JSON.stringify(this.lastReconciliation))
+      : null;
+
+    if (!reconciliationSnapshot && (this.rawBuffers.has('excel1') || this.rawBuffers.has('excel2'))) {
+      try {
+        reconciliationSnapshot = JSON.parse(JSON.stringify(this.reconcileJobs(this.evaluationMonth)));
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (!reconciliationSnapshot) {
+      const synthesizedJobs = Object.values(clonedReviewItems)
+        .sort((a, b) => a.jobNumber.localeCompare(b.jobNumber))
+        .map((item) => {
+          const e1Rows = item.sourceOrdersExcel1?.length || 0;
+          const e2Rows = item.sourceCallsExcel2?.length || 0;
+          const e2Elig = (item.sourceCallsExcel2 || []).filter((c) => c.eligibility === 'Eligible').length;
+          const in1 = e1Rows > 0 || item.origin === 'Consolidated Report' || item.origin === 'Both';
+          const in2 = e2Rows > 0 || item.origin === 'PM Call Logs' || item.origin === 'Both';
+          const origin: 'Consolidated Report' | 'PM Call Logs' | 'Both' =
+            in1 && in2 ? 'Both' : in1 ? 'Consolidated Report' : 'PM Call Logs';
+          return {
+            jobNumber: item.jobNumber,
+            foiNumber: item.foiNumber,
+            inExcel1: in1,
+            inExcel2: in2,
+            inExcel3: false,
+            excel1RowCount: e1Rows,
+            excel2RowCount: e2Rows,
+            excel2EligibleRowCount: e2Elig,
+            origin,
+            excel2EligibilityStatus: in2
+              ? ((e2Elig > 0 ? 'Eligible in Month' : 'No Eligible Calls') as 'Eligible in Month' | 'No Eligible Calls')
+              : ('N/A' as const),
+            matchStatus: (in1 && in2 ? 'MISSING_EXCEL3' : in1 ? 'MISSING_EXCEL2' : 'MISSING_EXCEL1') as
+              | 'MISSING_EXCEL3'
+              | 'MISSING_EXCEL2'
+              | 'MISSING_EXCEL1',
+            selected: true,
+          };
+        });
+      reconciliationSnapshot = {
+        totalJobs: synthesizedJobs.length,
+        matchedAll: 0,
+        excel1Count: synthesizedJobs.filter((j) => j.inExcel1).length,
+        excel2OnlyCount: synthesizedJobs.filter((j) => !j.inExcel1 && j.inExcel2).length,
+        missingExcel1: synthesizedJobs.filter((j) => !j.inExcel1).length,
+        missingExcel2: synthesizedJobs.filter((j) => !j.inExcel2).length,
+        missingExcel3: synthesizedJobs.length,
+        excel3Only: 0,
+        jobs: synthesizedJobs,
+      };
+    } else {
+      const selSet = new Set(finalSelectedJobs);
+      reconciliationSnapshot.jobs = reconciliationSnapshot.jobs.map((j) => ({
+        ...j,
+        selected: selSet.has(j.jobNumber),
+      }));
+    }
+
+    const clonedWorkbooks: WorkbooksState = JSON.parse(JSON.stringify(this.workbooksState));
+    const clonedMappings: MappingsState = JSON.parse(JSON.stringify(this.getMappingsState()));
+    const hasActiveWorkbooks = Boolean(clonedWorkbooks.excel1 || clonedWorkbooks.excel2 || clonedWorkbooks.excel3);
+    const sourceInfo: SavedProjectSourceInfo | null = hasActiveWorkbooks
+      ? buildProjectSourceInfo(clonedWorkbooks, clonedMappings)
+      : this.activeSourceInfo
+      ? JSON.parse(JSON.stringify(this.activeSourceInfo))
+      : null;
+
+    // Persist uploaded Excel binaries to IndexedDB for Step 2 re-selection & recalculation
+    const bundle: ProjectBufferBundle = {};
+    const b1 = this.rawBuffers.get('excel1');
+    const b2 = this.rawBuffers.get('excel2');
+    const b3 = this.rawBuffers.get('excel3');
+    if (b1) bundle.excel1 = toArrayBufferCopy(b1);
+    if (b2) bundle.excel2 = toArrayBufferCopy(b2);
+    if (b3) bundle.excel3 = toArrayBufferCopy(b3);
+    if (bundle.excel1 || bundle.excel2 || bundle.excel3) {
+      await saveProjectBuffersIdb(projectId, bundle);
+    }
+
     const project: SavedProject = {
       id: projectId,
       name: name.trim(),
@@ -672,15 +773,19 @@ export class LocalEilEngine {
       savedAt: now,
       createdAt: now,
       updatedAt: now,
-      snapshotType: 'REVIEW_ONLY',
+      snapshotType: 'STEP2_AND_STEP3',
       currentStep: 3,
       evaluationMonth: this.evaluationMonth,
       jobCount: reviewJobNumbers.length,
       totalManhours: Math.round(totalManhours * 100) / 100,
       totalAssignedWh: hasAnyAssigned ? Math.round(totalAssignedWh * 100) / 100 : null,
       totalShortfall: hasAnyAssigned ? Math.round(totalShortfall * 100) / 100 : null,
-      workbooksState: { excel1: null, excel2: null, excel3: null },
+      workbooksState: clonedWorkbooks,
+      mappingsState: clonedMappings,
+      reconciliation: reconciliationSnapshot,
+      sourceInfo,
       selectedJobs: finalSelectedJobs,
+      calculations: JSON.parse(JSON.stringify(this.calculations || {})),
       reviewItems: clonedReviewItems,
       outputReport: this.outputReport,
     };
@@ -722,12 +827,12 @@ export class LocalEilEngine {
     if (!project) return null;
 
     this.resetAllWorkbooks();
-    const isReviewOnly = project.snapshotType === 'REVIEW_ONLY';
-    if (!isReviewOnly && project.workbooksState) {
-      this.workbooksState = { ...project.workbooksState };
+    const isLegacyReviewOnly = project.snapshotType === 'REVIEW_ONLY';
+    if (!isLegacyReviewOnly && project.workbooksState) {
+      this.workbooksState = JSON.parse(JSON.stringify(project.workbooksState));
     }
-    if (!isReviewOnly && project.mappingsState) {
-      this.mappingsState = project.mappingsState;
+    if (!isLegacyReviewOnly && project.mappingsState) {
+      this.mappingsState = JSON.parse(JSON.stringify(project.mappingsState));
     }
     if (project.evaluationMonth) this.evaluationMonth = project.evaluationMonth;
 
@@ -752,13 +857,20 @@ export class LocalEilEngine {
       this.selectedJobs = reviewKeys;
     }
 
-    if (!isReviewOnly && project.calculations) {
-      this.calculations = { ...project.calculations };
+    if (project.calculations) {
+      this.calculations = JSON.parse(JSON.stringify(project.calculations));
     }
     if (project.outputReport) this.outputReport = project.outputReport;
-    this.currentStep = isReviewOnly || reviewKeys.length > 0 ? 3 : (project.currentStep || 1);
+    if (project.reconciliation) {
+      this.lastReconciliation = JSON.parse(JSON.stringify(project.reconciliation));
+    }
+    if (project.sourceInfo) {
+      this.activeSourceInfo = JSON.parse(JSON.stringify(project.sourceInfo));
+    } else if (!isLegacyReviewOnly && (this.workbooksState.excel1 || this.workbooksState.excel2 || this.workbooksState.excel3)) {
+      this.activeSourceInfo = buildProjectSourceInfo(this.workbooksState, this.mappingsState);
+    }
 
-    if (!isReviewOnly) {
+    if (!isLegacyReviewOnly) {
       const bundle = await loadProjectBuffersIdb(id);
       if (bundle) {
         (['excel1', 'excel2', 'excel3'] as WorkbookType[]).forEach((type) => {
@@ -769,7 +881,40 @@ export class LocalEilEngine {
       }
     }
 
+    if (!this.lastReconciliation && (this.rawBuffers.has('excel1') || this.rawBuffers.has('excel2'))) {
+      try {
+        this.lastReconciliation = this.reconcileJobs(this.evaluationMonth);
+      } catch {
+        // leave null
+      }
+    }
+
+    const hasSource = Boolean(this.workbooksState.excel1 || this.workbooksState.excel2);
+    this.currentStep = reviewKeys.length > 0 ? 3 : hasSource ? 2 : (project.currentStep || 1);
+
     return project;
+  }
+
+  public static async exportShortfallReportBlob(params: {
+    mode: RollupPeriodMode;
+    year: number;
+    quarter?: QuarterNumber;
+    monthProjectOverrides?: Record<string, string | null>;
+    projects?: SavedProject[];
+  }): Promise<{ blob: Blob; fileName: string }> {
+    const projects = params.projects ?? this.listProjects();
+    const rollup = computeShortfallRollup({
+      mode: params.mode,
+      year: params.year,
+      quarter: params.quarter,
+      projects,
+      monthProjectOverrides: params.monthProjectOverrides,
+    });
+    const { buffer, fileName } = await ExcelService.generateShortfallRollupWorkbook(rollup);
+    const blob = new Blob([toArrayBufferCopy(buffer)], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    return { blob, fileName };
   }
 
   public static async deleteProject(id: string): Promise<void> {

@@ -9,16 +9,20 @@ import {
   SlidersHorizontal,
   Calendar,
 } from 'lucide-react';
-import { JobReconciliationSummary } from '../types/eil.ts';
+import { JobReconciliationSummary, SavedProjectSourceInfo } from '../types/eil.ts';
 import { getValueBadgeClass, hasJobActivityData } from '../utils/eilHighlight.ts';
 
 interface Step3JobSelectViewProps {
   reconciliation: JobReconciliationSummary | null;
   selectedJobs: string[];
   evaluationMonth: string;
+  sourceInfo?: SavedProjectSourceInfo | null;
+  activeProjectName?: string | null;
+  canRecalculate?: boolean;
   onSelectedJobsChange: (jobs: string[]) => void;
   onSwitchMonth?: (month: string) => void;
   onOpenColumnsDrawer?: () => void;
+  onGoToReview?: () => void;
   onBack: () => void;
   onProceed: () => void;
   isRunning?: boolean;
@@ -40,9 +44,13 @@ export const Step3JobSelectView: React.FC<Step3JobSelectViewProps> = ({
   reconciliation,
   selectedJobs,
   evaluationMonth,
+  sourceInfo = null,
+  activeProjectName = null,
+  canRecalculate = true,
   onSelectedJobsChange,
   onSwitchMonth,
   onOpenColumnsDrawer,
+  onGoToReview,
   onBack,
   onProceed,
   isRunning = false,
@@ -128,13 +136,18 @@ export const Step3JobSelectView: React.FC<Step3JobSelectViewProps> = ({
     }
   };
 
-  const getSourceLabel = (in1: boolean, in2: boolean) => {
-    if (in1 && in2) return 'Both files';
-    if (in1) return 'Consolidated Report';
-    return 'Call Logs';
+  const getSourceLabel = (in1: boolean, in2: boolean, e1Rows: number, e2Rows: number) => {
+    if (in1 && in2) return `Both · Report (${e1Rows}) · Call Logs (${e2Rows})`;
+    if (in1) return `Consolidated Report (${e1Rows})`;
+    return `Call Logs (${e2Rows})`;
   };
 
-  const canProceed = selectedJobs.length > 0 && !isRunning;
+  const canProceed = canRecalculate && selectedJobs.length > 0 && !isRunning;
+  const fetchedSourcesList = [
+    sourceInfo?.excel1 ? { label: 'Consolidated Report', info: sourceInfo.excel1 } : null,
+    sourceInfo?.excel2 ? { label: 'PM Call Logs', info: sourceInfo.excel2 } : null,
+    sourceInfo?.excel3 ? { label: 'Master Template', info: sourceInfo.excel3 } : null,
+  ].filter(Boolean) as Array<{ label: string; info: NonNullable<SavedProjectSourceInfo['excel1']> }>;
 
   const excel2Jobs = useMemo(() => jobs.filter((j) => j.inExcel2), [jobs]);
   const activeExcel2Count = useMemo(
@@ -153,7 +166,14 @@ export const Step3JobSelectView: React.FC<Step3JobSelectViewProps> = ({
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Select Jobs</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Select Jobs</h1>
+            {activeProjectName && (
+              <span className="text-xs font-medium text-slate-600">
+                · {activeProjectName}
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1 tabular-nums">
             <span>{jobs.length} found</span>
             <span aria-hidden="true">·</span>
@@ -165,8 +185,8 @@ export const Step3JobSelectView: React.FC<Step3JobSelectViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {onOpenColumnsDrawer && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenColumnsDrawer && canRecalculate && (
             <button
               type="button"
               onClick={onOpenColumnsDrawer}
@@ -176,31 +196,70 @@ export const Step3JobSelectView: React.FC<Step3JobSelectViewProps> = ({
               <span>Edit Columns</span>
             </button>
           )}
-          <button
-            type="button"
-            id="calculate-selected-top-btn"
-            disabled={!canProceed}
-            onClick={onProceed}
-            className={`h-10 px-5 text-sm font-medium rounded-lg flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
-              canProceed
-                ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
-                : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-            }`}
-          >
-            {isRunning ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Calculating...</span>
-              </>
-            ) : (
-              <>
-                <span>Calculate Selected ({selectedJobs.length})</span>
-                <ArrowRight className="w-4 h-4" />
-              </>
-            )}
-          </button>
+          {onGoToReview && (
+            <button
+              type="button"
+              onClick={onGoToReview}
+              className="h-10 px-3.5 text-xs font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <span>Open Review Table</span>
+              <ArrowRight className="w-3.5 h-3.5 text-slate-500" />
+            </button>
+          )}
+          {canRecalculate && (
+            <button
+              type="button"
+              id="calculate-selected-top-btn"
+              disabled={!canProceed}
+              onClick={onProceed}
+              className={`h-10 px-5 text-sm font-medium rounded-lg flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                canProceed
+                  ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
+                  : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+              }`}
+            >
+              {isRunning ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Calculating...</span>
+                </>
+              ) : (
+                <>
+                  <span>Calculate Selected ({selectedJobs.length})</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Fetched Source Provenance Strip */}
+      {fetchedSourcesList.length > 0 && (
+        <div className="px-4 py-2.5 bg-white border border-slate-200 rounded-xl flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
+            <span className="font-semibold text-slate-900">Fetched from:</span>
+            {fetchedSourcesList.map((src, idx) => (
+              <React.Fragment key={src.info.workbookType}>
+                {idx > 0 && <span aria-hidden="true" className="text-slate-300">·</span>}
+                <span>
+                  <span className="text-slate-500">{src.label}:</span>{' '}
+                  <strong className="font-medium text-slate-900">{src.info.fileName}</strong>
+                  {src.info.selectedSheet ? (
+                    <span className="text-slate-500"> [{src.info.selectedSheet}]</span>
+                  ) : null}
+                  {src.info.rowCount > 0 ? (
+                    <span className="text-slate-500"> ({src.info.rowCount} rows)</span>
+                  ) : null}
+                </span>
+              </React.Fragment>
+            ))}
+          </div>
+          {!canRecalculate && (
+            <span className="text-slate-500">Saved source info (read-only snapshot)</span>
+          )}
+        </div>
+      )}
 
       {/* Contextual Month Mismatch Notice (only shown when Call Log dates belong to another month) */}
       {showMonthMismatchNotice && suggestedMonth && (
@@ -408,7 +467,7 @@ export const Step3JobSelectView: React.FC<Step3JobSelectViewProps> = ({
                           hasData ? 'text-slate-900 font-semibold' : 'text-slate-700 font-medium'
                         }`}
                       >
-                        {getSourceLabel(job.inExcel1, job.inExcel2)}
+                        {getSourceLabel(job.inExcel1, job.inExcel2, job.excel1RowCount, job.excel2RowCount)}
                       </td>
                       <td className={`px-3 text-right tabular-nums ${borderClass}`}>
                         {hasData ? (

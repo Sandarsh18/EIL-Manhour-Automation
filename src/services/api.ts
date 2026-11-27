@@ -8,6 +8,9 @@ import {
   JobCalculationResult,
   ReviewItem,
   OutputValidationReport,
+  SavedProjectSourceInfo,
+  RollupPeriodMode,
+  QuarterNumber,
 } from '../types/eil.ts';
 import { LocalEilEngine } from './localEngine.ts';
 
@@ -292,6 +295,8 @@ export const EilApi = {
   async getSessionState(): Promise<{
     workbooks: any;
     mappings: any;
+    reconciliation?: JobReconciliationSummary | null;
+    sourceInfo?: SavedProjectSourceInfo | null;
     currentStep: number;
     evaluationMonth: string;
     selectedJobs: string[];
@@ -473,6 +478,72 @@ export const EilApi = {
         return { message: 'Project deleted.' };
       }
     );
+  },
+
+  async exportShortfallReportBlob(params: {
+    mode: RollupPeriodMode;
+    year: number;
+    quarter?: QuarterNumber;
+    monthProjectOverrides?: Record<string, string | null>;
+    projects?: SavedProject[];
+  }): Promise<{ blob: Blob; fileName: string }> {
+    if (useLocalMode) {
+      return LocalEilEngine.exportShortfallReportBlob(params);
+    }
+    try {
+      const res = await fetch('/api/reports/shortfall/export', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: params.mode,
+          year: params.year,
+          quarter: params.quarter,
+          monthProjectOverrides: params.monthProjectOverrides || {},
+        }),
+      });
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/html')) {
+        useLocalMode = true;
+        return LocalEilEngine.exportShortfallReportBlob(params);
+      }
+
+      if (!res.ok) {
+        let errMsg = 'Could not generate shortfall consolidation Excel file.';
+        try {
+          const json = await res.json();
+          if (json?.error) errMsg = String(json.error);
+        } catch {
+          // ignore
+        }
+        throw new Error(errMsg);
+      }
+
+      const disposition = res.headers.get('Content-Disposition');
+      let fileName =
+        params.mode === 'QUARTERLY'
+          ? `EIL_Shortfall_Q${params.quarter || 1}_${params.year}.xlsx`
+          : `EIL_Shortfall_Year_${params.year}.xlsx`;
+      if (disposition) {
+        const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
+        if (match && match[1]) {
+          fileName = match[1].replace(/['"]/g, '').trim();
+        }
+      }
+
+      const blob = await res.blob();
+      if (blob.size === 0) {
+        throw new Error('Generated shortfall workbook was empty.');
+      }
+      return { blob, fileName };
+    } catch (err: any) {
+      if (err instanceof TypeError || isFallbackError(err)) {
+        useLocalMode = true;
+        return LocalEilEngine.exportShortfallReportBlob(params);
+      }
+      throw err;
+    }
   },
 
   // Date Check

@@ -1,6 +1,7 @@
 import { EilDateParser } from '../server/dateParser';
 import { ExcelService } from '../server/excelService';
 import { ProjectStorage } from '../server/storage';
+import { computeShortfallRollup, getAvailableRollupYears } from '../server/shortfallRollup';
 import { getCurrentMonthInTimeZone } from '../src/utils/timezoneMonth';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
@@ -727,18 +728,13 @@ async function testExcel3Generation() {
   assertEqual((r7.getCell(11).value as any)?.formula, 'SUM(K4:K6)', 'TOTAL row sums Assigned WH column K');
   assertEqual((r7.getCell(12).value as any)?.formula, 'SUM(L4:L6)', 'TOTAL row sums Shortfall column L');
 
-  // Check EIL_Audit_Trail sheet
-  const auditSheet = verifyWb.getWorksheet('EIL_Audit_Trail');
-  assert(auditSheet !== undefined, 'Point 20: EIL_Audit_Trail sheet exists and is appended');
-  const auditHeaderValues: string[] = [];
-  auditSheet!.getRow(10).eachCell((cell) => auditHeaderValues.push(String(cell.value ?? '')));
-  assert(!auditHeaderValues.includes('FOI Number'), 'Audit sheet omits FOI Number column');
-  assert(auditHeaderValues.includes('Assigned WH (Working hours)'), 'Audit sheet includes Assigned WH column');
-  assert(auditHeaderValues.includes('Shortfall'), 'Audit sheet includes Shortfall column');
+  // Verify output workbook contains ONLY Sheet 1 (no EIL_Audit_Trail Sheet 2)
+  assertEqual(verifyWb.worksheets.length, 1, 'Point 20: Output workbook contains strictly 1 worksheet (no Sheet 2)');
+  assertEqual(verifyWb.getWorksheet('EIL_Audit_Trail'), undefined, 'Point 20: EIL_Audit_Trail Sheet 2 is removed');
 }
 
 async function testStorageLifecycle() {
-  console.log('\n[4] Storage Empty Startup, Workbook Replacement & Review-Only Saved Projects:');
+  console.log('\n[4] Storage Empty Startup, Workbook Replacement & Step 2 + Step 3 Saved Projects:');
   ProjectStorage.init();
   const initialWb = ProjectStorage.getWorkbooksState();
   assertEqual(initialWb.excel1, null, 'Startup: excel1 is null');
@@ -750,7 +746,16 @@ async function testStorageLifecycle() {
   const bufA = XLSX.write(wbA, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 
   const wbB = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wbB, XLSX.utils.aoa_to_sheet([['Job No', 'Balance Quantity', 'OCS Date'], ['B200', 2, ''], ['B201', 3, '']]), 'Sheet1');
+  XLSX.utils.book_append_sheet(
+    wbB,
+    XLSX.utils.aoa_to_sheet([
+      ['Job No', 'Balance Quantity', 'OCS Date'],
+      ['B200', 2, ''],
+      ['B201', 3, ''],
+      ['B202', 4, ''],
+    ]),
+    'Orders_Sheet'
+  );
   const bufB = XLSX.write(wbB, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
 
   const mA = ProjectStorage.saveUploadedWorkbook('excel1', 'first.xlsx', bufA);
@@ -759,7 +764,12 @@ async function testStorageLifecycle() {
   const mB = ProjectStorage.saveUploadedWorkbook('excel1', 'replacement.xlsx', bufB);
   assertEqual(mB.fileName, 'replacement.xlsx', 'Replace: replacement.xlsx overwrote first.xlsx');
   assertEqual(ProjectStorage.getWorkbooksState().excel1?.fileName, 'replacement.xlsx', 'Replace: active state reflects replacement.xlsx');
-  assertEqual(mB.sheets[0].rowCount, 2, 'Replace: replacement.xlsx rowCount is 2');
+  assertEqual(mB.sheets[0].rowCount, 3, 'Replace: replacement.xlsx rowCount is 3');
+
+  // Reconcile Step 2 so reconciliation & fetched source provenance exist
+  ProjectStorage.setEvaluationMonth('2026-11');
+  const reconStep2 = ProjectStorage.reconcileJobs('2026-11');
+  assertEqual(reconStep2.jobs.length, 3, 'Step 2 Reconcile: Discovered B200, B201, B202');
 
   // Guard: saving before Step 3 review items exist throws cleanly
   let threwBeforeStep3 = false;
@@ -768,9 +778,9 @@ async function testStorageLifecycle() {
   } catch {
     threwBeforeStep3 = true;
   }
-  assert(threwBeforeStep3, 'Review-Only Save: Rejects saving before Step 3 review items are calculated');
+  assert(threwBeforeStep3, 'Save Guard: Rejects saving before Step 3 review items are calculated');
 
-  // Run analysis for B200 & B201 and set Assigned WH on B200 (Assigned 10 vs Total 2 -> Shortfall 8)
+  // Run analysis for B200 & B201 (leaving B202 unselected) and set Assigned WH on B200 (Assigned 10 vs Total 2 -> Shortfall 8)
   ProjectStorage.runRuleAnalysis(['B200', 'B201']);
   const updatedB200 = ProjectStorage.updateReviewItem('B200', { assignedWh: 10 });
   assertEqual(updatedB200.assignedWh, 10, 'Assigned WH: Stored 10 on B200');
@@ -780,33 +790,46 @@ async function testStorageLifecycle() {
   assertEqual(reviewB201.assignedWh, null, 'Assigned WH: B201 stays null when unassigned');
   assertEqual(reviewB201.shortfall, null, 'Shortfall: B201 stays null when Assigned WH is blank');
 
-  // Save Review-Only Snapshot (captures final review page + date + name, NOT raw Step 1 files)
-  const saved = ProjectStorage.saveProject('Nov Review Draft', 'Final table snapshot');
-  assertEqual(saved.snapshotType, 'REVIEW_ONLY', 'Review-Only Save: snapshotType is REVIEW_ONLY');
-  assertEqual(saved.currentStep, 3, 'Review-Only Save: currentStep is 3');
-  assert(Boolean(saved.savedAt), 'Review-Only Save: savedAt date is recorded');
-  assertEqual(saved.workbooksState.excel1, null, 'Review-Only Save: raw Step 1 workbook is NOT stored');
-  assertEqual(saved.totalAssignedWh, 10, 'Review-Only Save: totalAssignedWh summarized cleanly');
-  assertEqual(saved.totalShortfall, 8, 'Review-Only Save: totalShortfall summarized cleanly');
+  // Save Step 2 + Step 3 Snapshot (captures Step 2 reconciliation, fetched source info, workbooks & Step 3 review)
+  const saved = ProjectStorage.saveProject('Nov Review Draft', 'Step 2 + Step 3 snapshot');
+  assertEqual(saved.snapshotType, 'STEP2_AND_STEP3', 'Step 2+3 Save: snapshotType is STEP2_AND_STEP3');
+  assertEqual(saved.currentStep, 3, 'Step 2+3 Save: currentStep is 3');
+  assert(Boolean(saved.savedAt), 'Step 2+3 Save: savedAt date is recorded');
+  assertEqual(saved.reconciliation?.jobs.length, 3, 'Step 2+3 Save: Step 2 reconciliation stores all 3 discovered jobs');
+  assertEqual(saved.sourceInfo?.excel1?.fileName, 'replacement.xlsx', 'Step 2+3 Save: sourceInfo records excel1 fileName');
+  assertEqual(saved.sourceInfo?.excel1?.selectedSheet, 'Orders_Sheet', 'Step 2+3 Save: sourceInfo records excel1 selectedSheet');
+  assertEqual(saved.sourceInfo?.excel1?.rowCount, 3, 'Step 2+3 Save: sourceInfo records excel1 rowCount');
+  assertEqual(saved.totalAssignedWh, 10, 'Step 2+3 Save: totalAssignedWh summarized cleanly');
+  assertEqual(saved.totalShortfall, 8, 'Step 2+3 Save: totalShortfall summarized cleanly');
 
   // Rename Saved Project anytime
   const renamed = ProjectStorage.renameProject(saved.id, 'Nov Review Final v2');
   assert(renamed !== null, 'Rename Project: returns updated snapshot');
   assertEqual(renamed?.name, 'Nov Review Final v2', 'Rename Project: updated name persisted');
 
-  // Reset workspace and reload snapshot -> opens straight to Step 3 with Assigned WH & Shortfall intact and downloadable Excel
+  // Reset workspace and reload snapshot -> restores Step 2 + Step 3 + workbook binaries
   ProjectStorage.resetAllWorkbooks();
   assertEqual(ProjectStorage.getWorkbooksState().excel1, null, 'Reset: excel1 cleared after resetAllWorkbooks');
 
   const restored = ProjectStorage.loadProject(saved.id);
-  assert(restored !== null, 'Saved Project: loadProject restores review-only snapshot after reset');
+  assert(restored !== null, 'Saved Project: loadProject restores Step 2 + Step 3 snapshot after reset');
   assertEqual(restored?.name, 'Nov Review Final v2', 'Saved Project: loaded snapshot reflects renamed title');
-  assertEqual(ProjectStorage.getWorkbooksState().excel1, null, 'Saved Project: Step 1 uploads remain empty (review-only)');
+  assertEqual(ProjectStorage.getWorkbooksState().excel1?.fileName, 'replacement.xlsx', 'Saved Project: Step 1/2 workbook metadata restored');
+  assertEqual(ProjectStorage.getSessionState().reconciliation?.jobs.length, 3, 'Saved Project: Step 2 reconciliation restored in session');
+  assertEqual(ProjectStorage.getSessionState().sourceInfo?.excel1?.selectedSheet, 'Orders_Sheet', 'Saved Project: sourceInfo restored in session');
   assertEqual(ProjectStorage.getReviewItems()['B200']?.assignedWh, 10, 'Saved Project: B200 Assigned WH restored');
   assertEqual(ProjectStorage.getReviewItems()['B200']?.shortfall, 8, 'Saved Project: B200 Shortfall restored');
 
+  // Re-select jobs from Step 2 (add B202, drop B201) & recalculate -> preserves Assigned WH on B200!
+  ProjectStorage.runRuleAnalysis(['B200', 'B202']);
+  const recalcReviews = ProjectStorage.getReviewItems();
+  assertEqual(Object.keys(recalcReviews).sort().join(','), 'B200,B202', 'Step 2 Recalc: Re-selected jobs B200 & B202 recalculated from saved workbook');
+  assertEqual(recalcReviews['B200']?.assignedWh, 10, 'Step 2 Recalc: Preserves existing Assigned WH (10) on B200');
+  assertEqual(recalcReviews['B200']?.shortfall, 8, 'Step 2 Recalc: Recomputes Shortfall (8) on B200');
+  assertEqual(recalcReviews['B202']?.expediting, 2, 'Step 2 Recalc: Newly selected B202 calculated accurately (Exp = 2 MH)');
+
   const generatedFromSnapshot = await ProjectStorage.generateOutput();
-  assertEqual(generatedFromSnapshot.report.status, 'PASS', 'Saved Project: generates downloadable Excel standalone without Step 1 workbooks');
+  assertEqual(generatedFromSnapshot.report.status, 'PASS', 'Saved Project: generates downloadable Excel cleanly after reload & recalculation');
 
   // Clean up test data
   ProjectStorage.deleteProject(saved.id);
@@ -940,21 +963,8 @@ async function testTimezoneAndStrictSelection() {
   assert(!outputJobNos.includes('B200'), 'Strict Excel 3: Unselected job B200 is completely excluded from output sheet');
   assert(!outputJobNos.includes('B300'), 'Strict Excel 3: Unselected job B300 is completely excluded from output sheet');
 
-  const outAudit = outWb.getWorksheet('EIL_Audit_Trail');
-  const auditJobNos: string[] = [];
-  let auditFullText = '';
-  outAudit?.eachRow((row) => {
-    const col1 = String(row.getCell(1).value ?? '').trim();
-    const col2 = String(row.getCell(2).value ?? '').trim();
-    if (/^\d+$/.test(col1) && col2) {
-      auditJobNos.push(col2);
-    }
-    row.eachCell((cell) => {
-      auditFullText += ` ${String(cell.value ?? '')}`;
-    });
-  });
-  assertEqual(auditJobNos.join(','), 'B100', 'Strict Excel 3: EIL_Audit_Trail table contains ONLY selected job B100');
-  assert(!auditFullText.includes('B200') && !auditFullText.includes('B300'), 'Strict Excel 3: EIL_Audit_Trail has zero references to unselected B200/B300');
+  assertEqual(outWb.worksheets.length, 1, 'Strict Excel 3: Output workbook has strictly 1 sheet (no Sheet 2)');
+  assertEqual(outWb.getWorksheet('EIL_Audit_Trail'), undefined, 'Strict Excel 3: EIL_Audit_Trail Sheet 2 is omitted');
 
   // Clean up test data
   ProjectStorage.resetAllWorkbooks();
@@ -1362,12 +1372,193 @@ async function testFormulaAuditHardening() {
   );
 }
 
+async function testQuarterlyAndYearlyShortfallRollups() {
+  console.log('\n[9] Calendar-Year Quarterly (Q1–Q4) & Yearly Shortfall Rollups + Excel Export:');
+
+  const makeItem = (
+    jobNumber: string,
+    exp: number,
+    insp: number,
+    oth: number,
+    mtg: number,
+    assignedWh: number | null
+  ): any => {
+    const total = exp + insp + oth + mtg;
+    return {
+      jobNumber,
+      origin: 'Both',
+      runningOrders: 1,
+      fd: 0,
+      ocsDone: 0,
+      expediting: exp,
+      inspection: insp,
+      others: oth,
+      meeting: mtg,
+      total,
+      assignedWh,
+      shortfall: assignedWh !== null ? assignedWh - total : null,
+      remarks: '',
+      approvalStatus: 'APPROVED',
+      isOverridden: false,
+      overriddenFields: [],
+      sourceRowsExcel1: [],
+      sourceCallsExcel2: [],
+      warnings: [],
+      auditLog: [],
+    };
+  };
+
+  const makeSaved = (
+    id: string,
+    name: string,
+    evaluationMonth: string,
+    savedAt: string,
+    items: Record<string, any>
+  ): any => ({
+    id,
+    name,
+    evaluationMonth,
+    createdAt: savedAt,
+    updatedAt: savedAt,
+    savedAt,
+    snapshotType: 'STEP2_AND_STEP3',
+    currentStep: 3,
+    workbooksState: { excel1: null, excel2: null, excel3: null },
+    mappingsState: {},
+    selectedJobs: Object.keys(items),
+    calculations: {},
+    reviewItems: items,
+    sourceInfo: {
+      excel1: { workbookType: 'excel1', fileName: `Report_${evaluationMonth}.xlsx`, selectedSheet: 'Orders', rowCount: 40 },
+      excel2: { workbookType: 'excel2', fileName: `Calls_${evaluationMonth}.xlsx`, selectedSheet: 'Log', rowCount: 25 },
+      excel3: null,
+    },
+  });
+
+  const savedProjects = [
+    // Jan 2026 — TWO saves to verify auto-latest + manual picker override
+    makeSaved('p_jan_old', 'Jan 2026 Draft', '2026-01', '2026-01-28T10:00:00Z', {
+      J100: makeItem('J100', 4, 8, 0, 0, 10), // Total 12, Assigned 10 -> Shortfall -2
+    }),
+    makeSaved('p_jan_new', 'Jan 2026 Final', '2026-01', '2026-01-31T18:00:00Z', {
+      J100: makeItem('J100', 4, 16, 0, 0, 25), // Total 20, Assigned 25 -> Shortfall +5
+      J200: makeItem('J200', 2, 8, 0, 0, null), // Total 10, Unassigned -> Shortfall null
+    }),
+    // Feb 2026
+    makeSaved('p_feb', 'Feb 2026 Final', '2026-02', '2026-02-28T15:00:00Z', {
+      J100: makeItem('J100', 2, 24, 0, 0, 20), // Total 26, Assigned 20 -> Shortfall -6
+      J300: makeItem('J300', 0, 8, 1, 0, 12), // Total 9, Assigned 12 -> Shortfall +3
+    }),
+    // Mar 2026 intentionally missing to test partial quarter (2/3 months)
+    // Apr 2026 (Q2)
+    makeSaved('p_apr', 'Apr 2026 Final', '2026-04', '2026-04-30T12:00:00Z', {
+      J100: makeItem('J100', 4, 16, 0, 2, 30), // Total 22, Assigned 30 -> Shortfall +8
+    }),
+  ];
+
+  // 9a. Available rollup years detection
+  const years = getAvailableRollupYears(savedProjects);
+  assertEqual(years.join(','), '2026', 'Rollup Years: Detects Calendar Year 2026');
+
+  // 9b. Q1 2026 auto-pick latest
+  const q1Auto = computeShortfallRollup({
+    mode: 'QUARTERLY',
+    year: 2026,
+    quarter: 1,
+    projects: savedProjects,
+  });
+  assertEqual(q1Auto.periodLabel, 'Q1 2026 (Jan–Mar)', 'Q1 Auto: Period label is Q1 2026 (Jan–Mar)');
+  assertEqual(q1Auto.monthSlots.length, 3, 'Q1 Auto: Contains 3 calendar months (Jan, Feb, Mar)');
+  assertEqual(q1Auto.monthSlots[0].selectedProjectId, 'p_jan_new', 'Q1 Auto: Auto-picks latest Jan save (p_jan_new)');
+  assertEqual(q1Auto.monthSlots[0].isAutoSelected, true, 'Q1 Auto: Jan marked isAutoSelected');
+  assertEqual(q1Auto.monthSlots[2].selectedProjectId, null, 'Q1 Auto: Mar shows no saved project');
+  assertEqual(q1Auto.grandTotals.monthsIncluded, 2, 'Q1 Auto: 2 of 3 months covered');
+  assertEqual(q1Auto.grandTotals.totalManhours, 65, 'Q1 Auto: Total MH = (20+10) + (26+9) = 65');
+  assertEqual(q1Auto.grandTotals.assignedWh, 57, 'Q1 Auto: Assigned WH = 25 + 20 + 12 = 57');
+  assertEqual(q1Auto.grandTotals.shortfall, 2, 'Q1 Auto: Shortfall = +5 + (-6) + 3 = +2 (unassigned J200 excluded)');
+
+  const j100Q1 = q1Auto.jobRows.find((r) => r.jobNumber === 'J100');
+  assertEqual(j100Q1?.periodTotalManhours, 46, 'Q1 Auto Job J100: Total MH = 20 + 26 = 46');
+  assertEqual(j100Q1?.periodAssignedWh, 45, 'Q1 Auto Job J100: Assigned WH = 25 + 20 = 45');
+  assertEqual(j100Q1?.periodShortfall, -1, 'Q1 Auto Job J100: Shortfall = +5 + (-6) = -1 (deficit)');
+
+  const j200Q1 = q1Auto.jobRows.find((r) => r.jobNumber === 'J200');
+  assertEqual(j200Q1?.periodAssignedWh, null, 'Q1 Auto Job J200: Unassigned stays null');
+  assertEqual(j200Q1?.periodShortfall, null, 'Q1 Auto Job J200: Unassigned shortfall stays null');
+
+  // 9c. Manual picker override (pick older Jan save) + exclude Feb
+  const q1Manual = computeShortfallRollup({
+    mode: 'QUARTERLY',
+    year: 2026,
+    quarter: 1,
+    projects: savedProjects,
+    monthProjectOverrides: {
+      '2026-01': 'p_jan_old',
+      '2026-02': null,
+    },
+  });
+  assertEqual(q1Manual.monthSlots[0].selectedProjectId, 'p_jan_old', 'Q1 Manual: Picks overridden Jan save (p_jan_old)');
+  assertEqual(q1Manual.monthSlots[0].isAutoSelected, false, 'Q1 Manual: Jan marked manual override');
+  assertEqual(q1Manual.monthSlots[1].isExcluded, true, 'Q1 Manual: Feb marked excluded');
+  assertEqual(q1Manual.grandTotals.monthsIncluded, 1, 'Q1 Manual: Only 1 month included');
+  assertEqual(q1Manual.grandTotals.totalManhours, 12, 'Q1 Manual: Total MH = 12');
+  assertEqual(q1Manual.grandTotals.shortfall, -2, 'Q1 Manual: Shortfall = 10 - 12 = -2');
+
+  // 9d. Calendar Year 2026 Yearly Rollup (aggregates Q1 + Q2 + empty Q3/Q4)
+  const yrRollup = computeShortfallRollup({
+    mode: 'YEARLY',
+    year: 2026,
+    projects: savedProjects,
+  });
+  assertEqual(yrRollup.monthSlots.length, 12, 'Yearly Rollup: Contains all 12 calendar months');
+  assertEqual(yrRollup.quarterSummaries.length, 4, 'Yearly Rollup: Contains Q1, Q2, Q3, Q4 summaries');
+  assertEqual(yrRollup.quarterSummaries[0].shortfall, 2, 'Yearly Rollup: Q1 shortfall = +2');
+  assertEqual(yrRollup.quarterSummaries[1].shortfall, 8, 'Yearly Rollup: Q2 shortfall = +8');
+  assertEqual(yrRollup.quarterSummaries[2].monthsCovered, 0, 'Yearly Rollup: Q3 has 0 months covered');
+  assertEqual(yrRollup.grandTotals.monthsIncluded, 3, 'Yearly Rollup: 3 of 12 months covered');
+  assertEqual(yrRollup.grandTotals.totalManhours, 87, 'Yearly Rollup: Total MH = 65 + 22 = 87');
+  assertEqual(yrRollup.grandTotals.assignedWh, 87, 'Yearly Rollup: Assigned WH = 57 + 30 = 87');
+  assertEqual(yrRollup.grandTotals.shortfall, 10, 'Yearly Rollup: Total Shortfall = +2 + +8 = +10');
+
+  // 9e. Excel Export Verification for both Quarterly and Yearly Rollups
+  const q1Res = await ExcelService.generateShortfallRollupWorkbook(q1Auto);
+  assertEqual(q1Res.fileName, 'EIL_Shortfall_Q1_2026.xlsx', 'Q1 Excel Export: Filename is EIL_Shortfall_Q1_2026.xlsx');
+  const q1Wb = new ExcelJS.Workbook();
+  await q1Wb.xlsx.load(Buffer.from(q1Res.buffer) as any);
+  assertEqual(q1Wb.worksheets.length, 3, 'Q1 Excel Export: Generates 3 sheets');
+  assertEqual(q1Wb.worksheets[0].name, 'Q1_2026_Summary', 'Q1 Excel Export: Sheet 1 named Q1_2026_Summary');
+  assertEqual(q1Wb.worksheets[1].name, 'Job_Wise_Shortfall', 'Q1 Excel Export: Sheet 2 named Job_Wise_Shortfall');
+  assertEqual(q1Wb.worksheets[2].name, 'Included_Projects_Sources', 'Q1 Excel Export: Sheet 3 named Included_Projects_Sources');
+
+  const q1JobsSheet = q1Wb.getWorksheet('Job_Wise_Shortfall')!;
+  // Row 4 = J100; columns: 1:S.No, 2:JobNo, 3:MonthsActive, 4:JanMH, 5:JanAWH, 6:JanSF, 7:FebMH, 8:FebAWH, 9:FebSF, 10:MarMH, 11:MarAWH, 12:MarSF, 13:QTotalMH, 14:QAssignedWH, 15:QShortfall
+  const j100Row = q1JobsSheet.getRow(4);
+  assertEqual(j100Row.getCell(2).value, 'J100', 'Q1 Excel Jobs: Row 4 is J100');
+  assertEqual((j100Row.getCell(6).value as any)?.formula, 'IF(ISNUMBER(E4),E4-D4,"")', 'Q1 Excel Jobs: Jan Shortfall has live IF(ISNUMBER) formula');
+  assertEqual((j100Row.getCell(15).value as any)?.result, -1, 'Q1 Excel Jobs: J100 Quarterly Shortfall cached result = -1');
+
+  const yrRes = await ExcelService.generateShortfallRollupWorkbook(yrRollup);
+  assertEqual(yrRes.fileName, 'EIL_Shortfall_Year_2026.xlsx', 'Yearly Excel Export: Filename is EIL_Shortfall_Year_2026.xlsx');
+  const yrWb = new ExcelJS.Workbook();
+  await yrWb.xlsx.load(Buffer.from(yrRes.buffer) as any);
+  assertEqual(yrWb.worksheets[0].name, 'Year_2026_Summary', 'Yearly Excel Export: Sheet 1 named Year_2026_Summary');
+  assertEqual(yrWb.worksheets[1].name, 'Job_Wise_Shortfall', 'Yearly Excel Export: Sheet 2 named Job_Wise_Shortfall');
+  const yrSourcesSheet = yrWb.getWorksheet('Included_Projects_Sources')!;
+  assertEqual(yrSourcesSheet.getRow(2).getCell(2).value, 'Jan 2026 Final', 'Yearly Excel Sources: Lists included Jan project in Row 2 Col 2');
+  assertEqual(yrSourcesSheet.getRow(2).getCell(4).value, 'Step 2 + Step 3', 'Yearly Excel Sources: Records Step 2 + Step 3 saved scope');
+  assert(
+    String(yrSourcesSheet.getRow(2).getCell(6).value ?? '').includes('Report_2026-01.xlsx [Orders]'),
+    'Yearly Excel Sources: Records fetched Excel 1 source filename & sheet'
+  );
+}
+
 testExcel3Generation()
   .then(() => testStorageLifecycle())
   .then(() => testTimezoneAndStrictSelection())
   .then(() => testOptionalExcel3AndFullExcel2Discovery())
   .then(() => testExcel2DataFetchingAccuracy())
   .then(() => testFormulaAuditHardening())
+  .then(() => testQuarterlyAndYearlyShortfallRollups())
   .then(() => {
     console.log(`\n======================================================`);
     console.log(`Test Execution Finished: ${passed} passed, ${failed} failed.`);

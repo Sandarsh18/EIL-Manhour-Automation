@@ -1,10 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Calendar, Check, FolderOpen, Save, RotateCcw, ChevronDown } from 'lucide-react';
+import { Calendar, Check, FolderOpen, Save, RotateCcw, ChevronDown, BarChart3 } from 'lucide-react';
 
 interface HeaderProps {
+  activeView: 'WORKFLOW' | 'REPORTS';
   currentStep: number;
   maxUnlockedStep: number;
   onSelectStep: (step: number) => void;
+  onSelectReports: () => void;
   evaluationMonth: string;
   detectedTimeZone: string;
   currentTimezoneMonth: string;
@@ -22,9 +24,11 @@ const STEPS = [
 ];
 
 export const Header: React.FC<HeaderProps> = ({
+  activeView,
   currentStep,
   maxUnlockedStep,
   onSelectStep,
+  onSelectReports,
   evaluationMonth,
   detectedTimeZone,
   currentTimezoneMonth,
@@ -64,11 +68,11 @@ export const Header: React.FC<HeaderProps> = ({
           EIL Manhour
         </button>
 
-        {/* Zone 2: Clean 3-Step Inline Navigation */}
-        <nav aria-label="Workflow steps" className="hidden md:flex items-center gap-6">
+        {/* Zone 2: Clean Inline Navigation (3 Workflow Steps + Shortfall Reports) */}
+        <nav aria-label="Workspace navigation" className="hidden md:flex items-center gap-6">
           {STEPS.map((step) => {
-            const isActive = currentStep === step.id;
-            const isCompleted = currentStep > step.id;
+            const isActive = activeView === 'WORKFLOW' && currentStep === step.id;
+            const isCompleted = activeView === 'WORKFLOW' && currentStep > step.id;
             const isUnlocked = step.id <= maxUnlockedStep;
 
             return (
@@ -102,6 +106,21 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             );
           })}
+
+          <span aria-hidden="true" className="h-4 w-px bg-slate-200 shrink-0" />
+
+          <button
+            type="button"
+            id="nav-shortfall-reports-btn"
+            onClick={onSelectReports}
+            className={`py-1 text-sm font-medium whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+              activeView === 'REPORTS'
+                ? 'border-blue-700 text-slate-900'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Shortfall Reports
+          </button>
         </nav>
 
         {/* Zone 3: Month Selector & Compact Projects Menu */}
@@ -146,7 +165,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {menuOpen && (
-              <div className="absolute right-0 mt-1.5 w-48 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-40">
+              <div className="absolute right-0 mt-1.5 w-56 bg-white border border-slate-200 rounded-lg shadow-lg py-1 z-40">
                 <button
                   type="button"
                   id="save-project-btn"
@@ -170,6 +189,18 @@ export const Header: React.FC<HeaderProps> = ({
                 >
                   <FolderOpen className="w-3.5 h-3.5 text-slate-500" />
                   Open Saved Project
+                </button>
+                <button
+                  type="button"
+                  id="menu-shortfall-reports-btn"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onSelectReports();
+                  }}
+                  className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <BarChart3 className="w-3.5 h-3.5 text-slate-500" />
+                  Quarterly &amp; Yearly Shortfall
                 </button>
 
                 {hasWorkbooks && (
@@ -219,9 +250,9 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Mobile Compact Stepper Bar */}
-      <div className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center justify-between gap-2 bg-slate-50/70">
+      <div className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center justify-between gap-2 bg-slate-50/70 overflow-x-auto">
         {STEPS.map((step) => {
-          const isActive = currentStep === step.id;
+          const isActive = activeView === 'WORKFLOW' && currentStep === step.id;
           const isUnlocked = step.id <= maxUnlockedStep;
           return (
             <button
@@ -237,7 +268,17 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
           );
         })}
+        <button
+          type="button"
+          onClick={onSelectReports}
+          className={`text-xs font-medium whitespace-nowrap ${
+            activeView === 'REPORTS' ? 'text-blue-700 font-semibold' : 'text-slate-600'
+          }`}
+        >
+          Shortfall
+        </button>
       </div>
     </header>
   );
 };
+

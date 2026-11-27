@@ -355,6 +355,20 @@ export interface OutputValidationReport {
   }>;
 }
 
+export interface SavedSourceWorkbookInfo {
+  workbookType: WorkbookType;
+  fileName: string;
+  selectedSheet: string;
+  rowCount: number;
+  mappedColumns: Record<string, string>;
+}
+
+export interface SavedProjectSourceInfo {
+  excel1?: SavedSourceWorkbookInfo | null;
+  excel2?: SavedSourceWorkbookInfo | null;
+  excel3?: SavedSourceWorkbookInfo | null;
+}
+
 export interface SavedProject {
   id: string;
   name: string;
@@ -362,7 +376,7 @@ export interface SavedProject {
   savedAt?: string;
   createdAt: string;
   updatedAt: string;
-  snapshotType?: 'REVIEW_ONLY' | 'FULL';
+  snapshotType?: 'STEP2_AND_STEP3' | 'REVIEW_ONLY' | 'FULL';
   currentStep: number;
   evaluationMonth: string; // YYYY-MM
   jobCount?: number;
@@ -371,8 +385,98 @@ export interface SavedProject {
   totalShortfall?: number | null;
   workbooksState: WorkbooksState;
   mappingsState?: MappingsState;
+  reconciliation?: JobReconciliationSummary | null;
+  sourceInfo?: SavedProjectSourceInfo | null;
   selectedJobs?: string[];
   calculations?: Record<string, JobCalculationResult>;
   reviewItems?: Record<string, ReviewItem>;
   outputReport?: OutputValidationReport | null;
 }
+
+export type RollupPeriodMode = 'QUARTERLY' | 'YEARLY';
+export type QuarterNumber = 1 | 2 | 3 | 4;
+
+export interface RollupMonthSlot {
+  monthKey: string; // YYYY-MM
+  monthIndex: number; // 1-12
+  shortLabel: string; // e.g. Jan 2026
+  monthName: string; // e.g. Jan
+  quarter: QuarterNumber;
+  availableProjects: SavedProject[];
+  selectedProjectId: string | null;
+  selectedProject: SavedProject | null;
+  isExcluded: boolean;
+  isAutoSelected: boolean;
+  jobCount: number;
+  expediting: number;
+  inspection: number;
+  others: number;
+  meeting: number;
+  totalManhours: number;
+  assignedWh: number | null;
+  shortfall: number | null;
+  assignedJobCount: number;
+}
+
+export interface RollupQuarterSummary {
+  quarter: QuarterNumber;
+  label: string; // e.g. Q1 (Jan–Mar)
+  shortLabel: string; // e.g. Q1
+  monthsCovered: number;
+  totalMonths: number;
+  jobCount: number;
+  expediting: number;
+  inspection: number;
+  others: number;
+  meeting: number;
+  totalManhours: number;
+  assignedWh: number | null;
+  shortfall: number | null;
+}
+
+export interface RollupJobPeriodCell {
+  key: string; // YYYY-MM or Q1..Q4
+  totalManhours: number;
+  assignedWh: number | null;
+  shortfall: number | null;
+  hasData: boolean;
+}
+
+export interface RollupJobRow {
+  jobNumber: string;
+  foiNumber?: string;
+  monthsActive: number;
+  assignedMonthsCount: number;
+  expediting: number;
+  inspection: number;
+  others: number;
+  meeting: number;
+  periodTotalManhours: number;
+  periodAssignedWh: number | null;
+  periodShortfall: number | null;
+  byMonth: Record<string, RollupJobPeriodCell>;
+  byQuarter: Record<QuarterNumber, RollupJobPeriodCell>;
+}
+
+export interface ShortfallRollupResult {
+  mode: RollupPeriodMode;
+  year: number;
+  quarter: QuarterNumber;
+  periodLabel: string; // e.g. "Q1 2026 (Jan–Mar)" or "Calendar Year 2026"
+  monthSlots: RollupMonthSlot[];
+  quarterSummaries: RollupQuarterSummary[];
+  jobRows: RollupJobRow[];
+  grandTotals: {
+    monthsIncluded: number;
+    totalMonthsInPeriod: number;
+    uniqueJobCount: number;
+    expediting: number;
+    inspection: number;
+    others: number;
+    meeting: number;
+    totalManhours: number;
+    assignedWh: number | null;
+    shortfall: number | null;
+  };
+}
+
