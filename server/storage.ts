@@ -22,6 +22,11 @@ const PROJECT_FILES_DIR = path.join(DATA_DIR, 'project_files');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');
 const CURRENT_STATE_FILE = path.join(DATA_DIR, 'current_state.json');
 
+function getServerCurrentMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
 export class ProjectStorage {
   private static initialized = false;
   private static workbooksState: WorkbooksState = {
@@ -33,7 +38,7 @@ export class ProjectStorage {
   private static rawBuffers: Map<WorkbookType, Buffer> = new Map();
   private static mappingsState: Partial<MappingsState> = {};
   private static currentStep: number = 1;
-  private static evaluationMonth: string = '2026-08';
+  private static evaluationMonth: string = getServerCurrentMonth();
   private static selectedJobs: string[] = [];
   private static calculations: Record<string, JobCalculationResult> = {};
   private static reviewItems: Record<string, ReviewItem> = {};
@@ -253,24 +258,23 @@ export class ProjectStorage {
     const buf3 = this.getWorkbookBuffer('excel3');
     const mappings = this.getMappingsState();
 
-    if (!buf1 || !buf2 || !buf3) {
-      throw new Error('All three workbooks must be uploaded to perform job reconciliation.');
+    if (!buf1 && !buf2) {
+      throw new Error('Upload at least one source file (Consolidated Report or Call Logs) to continue.');
     }
 
     const summary = ExcelService.reconcileJobs(
       buf1,
-      mappings.excel1,
+      buf1 ? mappings.excel1 : null,
       buf2,
-      mappings.excel2,
+      buf2 ? mappings.excel2 : null,
       buf3,
-      mappings.excel3,
+      buf3 ? mappings.excel3 : null,
       evalMonth
     );
 
-    // Update selectedJobs default if empty: jobs in authoritative universe J1 UNION J2
-    if (this.selectedJobs.length === 0) {
-      this.selectedJobs = summary.jobs.filter((j) => j.selected).map((j) => j.jobNumber);
-    }
+    // Do NOT auto-select all jobs; keep only previously explicitly selected valid jobs (starts empty)
+    const validJobSet = new Set(summary.jobs.map((j) => j.jobNumber));
+    this.selectedJobs = this.selectedJobs.filter((jn) => validJobSet.has(jn));
 
     this.persistCurrentState();
     return summary;
@@ -283,32 +287,59 @@ export class ProjectStorage {
     const buf3 = this.getWorkbookBuffer('excel3');
     const mappings = this.getMappingsState();
 
-    if (!buf1 || !buf2 || !buf3) {
-      throw new Error('All three workbooks must be uploaded before running rule analysis.');
+    if (!buf1 && !buf2) {
+      throw new Error('Upload at least one source file (Consolidated Report or Call Logs) before calculating.');
     }
 
     const summary = this.reconcileJobs(this.evaluationMonth);
     const validUniverseJobs = new Set(summary.jobs.map((j) => j.jobNumber));
 
-    if (selectedJobNumbers && selectedJobNumbers.length > 0) {
-      this.selectedJobs = selectedJobNumbers
-        .filter((j) => j && typeof j === 'string' && isValidJobNumber(j))
-        .map((j) => normalizeJobNumber(j))
-        .filter((j) => validUniverseJobs.has(j));
+    if (Array.isArray(selectedJobNumbers)) {
+      this.selectedJobs = Array.from(
+        new Set(
+          selectedJobNumbers
+            .filter((j) => j && typeof j === 'string' && isValidJobNumber(j))
+            .map((j) => normalizeJobNumber(j))
+            .filter((j) => validUniverseJobs.has(j))
+        )
+      );
     } else {
-      this.selectedJobs = this.selectedJobs
-        .filter((j) => j && typeof j === 'string' && isValidJobNumber(j))
-        .map((j) => normalizeJobNumber(j))
-        .filter((j) => validUniverseJobs.has(j));
+      this.selectedJobs = Array.from(
+        new Set(
+          this.selectedJobs
+            .filter((j) => j && typeof j === 'string' && isValidJobNumber(j))
+            .map((j) => normalizeJobNumber(j))
+            .filter((j) => validUniverseJobs.has(j))
+        )
+      );
     }
 
     if (this.selectedJobs.length === 0) {
-      this.selectedJobs = summary.jobs.filter((j) => j.selected).map((j) => j.jobNumber).filter((j) => isValidJobNumber(j));
+      this.calculations = {};
+      this.reviewItems = {};
+      this.outputReport = null;
+      this.outputBuffer = null;
+      this.generatedOutput = null;
+      this.persistCurrentState();
+      throw new Error('Select at least one job number before calculating manhours.');
     }
 
-    const data1 = ExcelService.extractSheetRows(buf1, mappings.excel1.selectedSheet);
-    const data2 = ExcelService.extractSheetRows(buf2, mappings.excel2.selectedSheet);
-    const data3 = ExcelService.extractSheetRows(buf3, mappings.excel3.selectedSheet);
+    const emptyMap = (workbookType: WorkbookType) => ({
+      workbookType,
+      selectedSheet: '',
+      fields: [],
+      isValid: true,
+      validationErrors: [],
+      validationWarnings: [],
+    });
+
+    const map1 = buf1 && mappings.excel1 ? mappings.excel1 : emptyMap('excel1');
+    const map2 = buf2 && mappings.excel2 ? mappings.excel2 : emptyMap('excel2');
+    const map3 = buf3 && mappings.excel3 ? mappings.excel3 : emptyMap('excel3');
+
+    const data1 = buf1 && map1.selectedSheet ? ExcelService.extractSheetRows(buf1, map1.selectedSheet) : { headers: [], rows: [] };
+    const data2 = buf2 && map2.selectedSheet ? ExcelService.extractSheetRows(buf2, map2.selectedSheet) : { headers: [], rows: [] };
+    const data3 = buf3 && map3.selectedSheet ? ExcelService.extractSheetRows(buf3, map3.selectedSheet) : { headers: [], rows: [] };
 
     const results: Record<string, JobCalculationResult> = {};
     const reviewItems: Record<string, ReviewItem> = {};
@@ -321,11 +352,11 @@ export class ProjectStorage {
         jn,
         this.evaluationMonth,
         data1.rows,
-        mappings.excel1,
+        map1,
         data2.rows,
-        mappings.excel2,
+        map2,
         data3.rows,
-        mappings.excel3,
+        map3,
         existingMtg,
         data1.headers,
         data2.headers,
@@ -333,7 +364,7 @@ export class ProjectStorage {
       );
       results[jn] = calc;
 
-      // Initialize review item
+      // Initialize review item (ready for export by default unless blocked)
       reviewItems[jn] = {
         jobNumber: calc.jobNumber,
         foiNumber: calc.foiNumber,
@@ -347,7 +378,7 @@ export class ProjectStorage {
         others: calc.others,
         meeting: calc.meeting,
         total: calc.total,
-        approvalStatus: calc.status === 'BLOCKED' ? 'BLOCKED' : (existingReview?.approvalStatus || 'PENDING'),
+        approvalStatus: calc.status === 'BLOCKED' ? 'BLOCKED' : (existingReview?.approvalStatus || 'APPROVED'),
         warnings: calc.warnings,
         errors: calc.errors,
         isOverridden: existingReview?.isOverridden || false,
@@ -484,25 +515,30 @@ export class ProjectStorage {
     const buf3 = this.getWorkbookBuffer('excel3');
     const mappings = this.getMappingsState();
 
-    if (!buf3) {
-      throw new Error('Excel 3 master template buffer is missing. Please upload the master template in Step 1.');
+    if (this.selectedJobs.length === 0) {
+      throw new Error('No job numbers are selected. Select at least one job first.');
     }
 
     const { buffer, report } = await ExcelService.generateOutputWorkbook(
       buf3,
-      mappings.excel3,
+      buf3 ? mappings.excel3 : null,
       this.reviewItems,
-      this.evaluationMonth
+      this.evaluationMonth,
+      this.selectedJobs
     );
 
-    this.outputBuffer = buffer;
+    const nodeBuffer = Buffer.from(buffer);
+    this.outputBuffer = nodeBuffer;
 
     // Save output file to disk with clear output artifact naming
     const outFileName = `EIL_Manhour_Audit_Output_${this.evaluationMonth}_${Date.now()}.xlsx`;
     const outPath = path.join(UPLOADS_DIR, outFileName);
-    fs.writeFileSync(outPath, buffer);
+    fs.writeFileSync(outPath, nodeBuffer);
 
-    const reviewItemsList = Object.values(this.reviewItems);
+    const selectedSet = new Set(this.selectedJobs.map((j) => normalizeJobNumber(j)));
+    const reviewItemsList = Object.values(this.reviewItems).filter((i) =>
+      selectedSet.has(normalizeJobNumber(i.jobNumber))
+    );
     const approvedList = reviewItemsList.filter((i) => i.approvalStatus === 'APPROVED');
     const totalManhours = approvedList.reduce((sum, i) => sum + (i.total || 0), 0);
     const manualOverrides = reviewItemsList.filter((i) => i.isOverridden).length;

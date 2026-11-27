@@ -71,18 +71,55 @@ export function getValueBadgeClass(val: unknown, isTotal: boolean = false): stri
 
   if (isTotal) {
     if (isPopulated) {
-      return 'inline-flex items-center justify-end min-w-[46px] px-2.5 py-0.5 rounded-md bg-amber-100/90 border border-amber-400 text-blue-950 font-bold font-mono text-xs shadow-2xs';
+      return 'inline-flex items-center justify-end min-w-[46px] px-2.5 py-0.5 rounded-md bg-amber-300/85 border border-amber-500 text-slate-950 font-bold font-mono text-xs shadow-2xs';
     }
-    return 'inline-flex items-center justify-end min-w-[46px] px-2 py-0.5 text-slate-400 font-mono text-xs';
+    return 'inline-flex items-center justify-end min-w-[46px] px-2 py-0.5 text-slate-600 font-medium font-mono text-xs';
   }
 
   if (isPopulated) {
-    return 'inline-flex items-center justify-end min-w-[34px] px-2 py-0.5 rounded-md bg-amber-50/90 border border-amber-300 text-amber-950 font-semibold font-mono text-xs shadow-2xs transition-colors';
+    return 'inline-flex items-center justify-end min-w-[34px] px-2 py-0.5 rounded-md bg-amber-200/80 border border-amber-400 text-slate-950 font-bold font-mono text-xs shadow-2xs transition-colors';
   }
 
   if (val === 0 || val === '0' || val === 0.0 || val === '0.0') {
-    return 'inline-flex items-center justify-end min-w-[28px] px-2 py-0.5 text-slate-400 font-mono text-xs';
+    return 'inline-flex items-center justify-end min-w-[28px] px-2 py-0.5 text-slate-600 font-mono text-xs';
   }
 
-  return 'inline-flex items-center justify-end min-w-[28px] px-2 py-0.5 text-slate-300 font-mono text-xs';
+  return 'inline-flex items-center justify-end min-w-[28px] px-2 py-0.5 text-slate-500 font-mono text-xs';
 }
+
+/**
+ * Returns true if a calculated ReviewItem has any non-zero activity or manhour data.
+ */
+export function hasReviewItemData(item: {
+  runningOrders?: unknown;
+  fd?: unknown;
+  ocsDone?: unknown;
+  expediting?: unknown;
+  inspection?: unknown;
+  others?: unknown;
+  meeting?: unknown;
+  total?: unknown;
+}): boolean {
+  return (
+    isPresentValue(item.runningOrders) ||
+    isPresentValue(item.fd) ||
+    isPresentValue(item.ocsDone) ||
+    isPresentValue(item.expediting) ||
+    isPresentValue(item.inspection) ||
+    isPresentValue(item.others) ||
+    isPresentValue(item.meeting) ||
+    isPresentValue(item.total)
+  );
+}
+
+/**
+ * Returns true if a reconciled job has active data in the selected month
+ * (either Consolidated Report order rows or eligible Call Log rows in month).
+ */
+export function hasJobActivityData(job: {
+  excel1RowCount?: number;
+  excel2EligibleRowCount?: number;
+}): boolean {
+  return (job.excel1RowCount || 0) > 0 || (job.excel2EligibleRowCount || 0) > 0;
+}
+

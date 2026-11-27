@@ -149,7 +149,7 @@ export const Step4RuleAnalysisView: React.FC<Step4RuleAnalysisViewProps> = ({
             Selected Scope
           </span>
           <div className="text-xl font-bold text-indigo-900 mt-1">{selectedJobs.length}</div>
-          <span className="text-[10px] text-indigo-600">Jobs selected from Excel 3</span>
+          <span className="text-[10px] text-indigo-600">Selected jobs in active scope</span>
         </div>
 
         <div className="bg-white rounded-xl p-3.5 border border-blue-200 bg-blue-50/20 shadow-2xs">

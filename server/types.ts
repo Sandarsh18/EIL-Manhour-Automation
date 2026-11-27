@@ -138,6 +138,8 @@ export interface JobReconciliationSummary {
   missingExcel3: number;
   excel3Only: number;
   jobs: ReconciledJob[];
+  detectedExcel2Months?: Record<string, number>;
+  suggestedEvaluationMonth?: string | null;
 }
 
 export interface Excel1OrderRecord {

@@ -62,7 +62,15 @@ export class EilDateParser {
           error: 'Invalid Date object',
         };
       }
-      return this.successResult(val, val);
+      // Guard against SheetJS/ExcelJS 1900 sub-second rounding (e.g. 23:59:59.999Z -> next day midnight)
+      const adjusted =
+        val.getUTCHours() === 23 && val.getUTCMinutes() === 59 && val.getUTCSeconds() >= 50
+          ? new Date(val.getTime() + 60 * 1000)
+          : val;
+      const utcDate = new Date(
+        Date.UTC(adjusted.getUTCFullYear(), adjusted.getUTCMonth(), adjusted.getUTCDate(), 0, 0, 0)
+      );
+      return this.successResult(utcDate, val);
     }
 
     // Excel serial number (numeric value, usually between 1000 and 100000)
@@ -83,7 +91,7 @@ export class EilDateParser {
 
     // String date
     if (typeof val === 'string') {
-      const trimmed = val.trim();
+      let trimmed = val.trim();
       if (!trimmed) {
         return {
           isValid: false,
@@ -95,6 +103,11 @@ export class EilDateParser {
         };
       }
 
+      // Strip trailing ISO or Excel time component (e.g. "2026-10-15T00:00:00Z" or "15/10/2026 09:30:00")
+      trimmed = trimmed
+        .replace(/[T\s]\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*(?:AM|PM|Z|[+-]\d{2}:?\d{2}))?$/i, '')
+        .trim();
+
       // Check if string is a numeric string (Excel serial exported as string)
       if (/^\d{4,6}(\.\d+)?$/.test(trimmed)) {
         const num = parseFloat(trimmed);
@@ -104,8 +117,8 @@ export class EilDateParser {
         }
       }
 
-      // Format: D-MMM-YY, DD-MMM-YY, D-MMM-YYYY, DD-MMM-YYYY (e.g. 7-Oct-26, 1-Apr-26, 9-Oct-25, 28-Oct-2026)
-      const dMmmMatch = trimmed.match(/^(\d{1,2})[\s\-\/\.]*([a-zA-Z]{3,9})[\s\-\/\.]*(\d{2,4})$/);
+      // Format: D-MMM-YY, DD-MMM-YY, D-MMM-YYYY, DD-MMM-YYYY (e.g. 7-Oct-26, 1-Apr-26, 28-Oct-2026)
+      const dMmmMatch = trimmed.match(/^(\d{1,2})[\s\-\/\.]*([a-zA-Z]{3,9})[\s\-\/\.,']*(\d{2,4})$/);
       if (dMmmMatch) {
         const day = parseInt(dMmmMatch[1], 10);
         const monKey = dMmmMatch[2].toLowerCase().slice(0, 3);
@@ -122,13 +135,37 @@ export class EilDateParser {
         }
       }
 
-      // DD/MM/YY or DD-MM-YY (Indian 2-digit year format: e.g. 12/10/26 -> 2026-10-12)
+      // Format: MMM DD, YYYY or MMM-DD-YY (e.g. Oct 15, 2026)
+      const mmmDMatch = trimmed.match(/^([a-zA-Z]{3,9})[\s\-\/\.]+(\d{1,2})[\s,\-\/\.]+(\d{2,4})$/);
+      if (mmmDMatch) {
+        const monKey = mmmDMatch[1].toLowerCase().slice(0, 3);
+        const month = MONTH_NAME_MAP[monKey];
+        const day = parseInt(mmmDMatch[2], 10);
+        let year = parseInt(mmmDMatch[3], 10);
+        if (mmmDMatch[3].length === 2) {
+          year = year < 50 ? 2000 + year : 1900 + year;
+        }
+        if (month && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+          const d = new Date(Date.UTC(year, month - 1, day, 0, 0, 0));
+          if (d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day) {
+            return this.successResult(d, val);
+          }
+        }
+      }
+
+      // DD/MM/YY or DD-MM-YY (Indian 2-digit year default; unambiguous MM/DD/YY fallback if second > 12)
       const dmy2Match = trimmed.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2})$/);
       if (dmy2Match) {
-        const day = parseInt(dmy2Match[1], 10);
-        const month = parseInt(dmy2Match[2], 10);
+        const first = parseInt(dmy2Match[1], 10);
+        const second = parseInt(dmy2Match[2], 10);
         const yy = parseInt(dmy2Match[3], 10);
         const year = yy < 50 ? 2000 + yy : 1900 + yy;
+        let day = first;
+        let month = second;
+        if (second > 12 && first >= 1 && first <= 12) {
+          month = first;
+          day = second;
+        }
         if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
           const d = new Date(Date.UTC(year, month - 1, day, 0, 0, 0));
           if (d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day) {
@@ -137,12 +174,18 @@ export class EilDateParser {
         }
       }
 
-      // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+      // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY (with unambiguous MM/DD/YYYY fallback if second > 12)
       const dmyMatch = trimmed.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
       if (dmyMatch) {
-        const day = parseInt(dmyMatch[1], 10);
-        const month = parseInt(dmyMatch[2], 10);
+        const first = parseInt(dmyMatch[1], 10);
+        const second = parseInt(dmyMatch[2], 10);
         const year = parseInt(dmyMatch[3], 10);
+        let day = first;
+        let month = second;
+        if (second > 12 && first >= 1 && first <= 12) {
+          month = first;
+          day = second;
+        }
         if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
           const d = new Date(Date.UTC(year, month - 1, day, 0, 0, 0));
           if (d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day) {
@@ -152,7 +195,7 @@ export class EilDateParser {
       }
 
       // YYYY-MM-DD or YYYY/MM/DD
-      const ymdMatch = trimmed.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+      const ymdMatch = trimmed.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})$/);
       if (ymdMatch) {
         const year = parseInt(ymdMatch[1], 10);
         const month = parseInt(ymdMatch[2], 10);
@@ -239,7 +282,18 @@ export class EilDateParser {
    * Eligible OCS Date range for 2026-08: 2026-08-01 through 2026-08-31.
    */
   public static isOcsDateInEvaluationMonth(dateVal: any, evaluationMonthYyyyMm: string): boolean {
-    return this.isDateInEvaluationMonth(dateVal, evaluationMonthYyyyMm);
+    if (this.isDateInEvaluationMonth(dateVal, evaluationMonthYyyyMm)) {
+      return true;
+    }
+    // Fallback for annotated OCS date cells (e.g. "OCS 14-Nov-26", "14-Nov-26 (Final)")
+    const parsedDirect = this.parse(dateVal);
+    if (!parsedDirect.isValid) {
+      const embeddedMonths = this.extractDateMonths(dateVal);
+      if (embeddedMonths.includes(evaluationMonthYyyyMm)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -389,27 +443,84 @@ export class EilDateParser {
     }
 
     const parsed = this.parse(rawDate);
-    if (!parsed.isValid || !parsed.date) {
-      return {
-        isIncluded: false,
-        reason: `QAP date "${rawDate}" is invalid or unparseable. Excluded from ${evaluationMonthYyyyMm}.`,
-      };
-    }
+    if (parsed.isValid && parsed.date) {
+      const inMonth = this.isDateInEvaluationMonth(parsed.date, evaluationMonthYyyyMm);
+      if (!inMonth) {
+        return {
+          isIncluded: false,
+          reason: `QAP date ${parsed.formattedDate} is outside active evaluation cycle (${evaluationMonthYyyyMm}). Historical QAP record excluded.`,
+          parsedDate: parsed.formattedDate || undefined,
+        };
+      }
 
-    const inMonth = this.isDateInEvaluationMonth(parsed.date, evaluationMonthYyyyMm);
-    if (!inMonth) {
       return {
-        isIncluded: false,
-        reason: `QAP date ${parsed.formattedDate} is outside active evaluation cycle (${evaluationMonthYyyyMm}). Historical QAP record excluded.`,
+        isIncluded: true,
+        reason: `QAP date ${parsed.formattedDate} is within active evaluation cycle (${evaluationMonthYyyyMm}).`,
         parsedDate: parsed.formattedDate || undefined,
       };
     }
 
+    // Fallback: extract embedded or composite dates inside annotated QAP strings (e.g. "Approved 14-Nov-26", "10,14/11/26")
+    const compositeRes = this.evaluateReviewDate(rawDate, evaluationMonthYyyyMm);
+    if (compositeRes.isIncluded) {
+      return {
+        isIncluded: true,
+        reason: `QAP date ${compositeRes.parsedDate} is within active evaluation cycle (${evaluationMonthYyyyMm}).`,
+        parsedDate: compositeRes.parsedDate,
+      };
+    }
+
     return {
-      isIncluded: true,
-      reason: `QAP date ${parsed.formattedDate} is within active evaluation cycle (${evaluationMonthYyyyMm}).`,
-      parsedDate: parsed.formattedDate || undefined,
+      isIncluded: false,
+      reason: `QAP date "${rawDate}" is invalid or outside active evaluation cycle (${evaluationMonthYyyyMm}).`,
     };
+  }
+
+  /**
+   * Extracts all unique valid YYYY-MM months present in a single or composite date cell.
+   * Used to diagnose month mismatches when uploaded Call Logs belong to a different month.
+   */
+  public static extractDateMonths(rawVal: any): string[] {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return [];
+    const months = new Set<string>();
+    const addParsed = (res: ParsedDateResult) => {
+      if (res.isValid && res.formattedDate) {
+        const ym = res.formattedDate.slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(ym)) months.add(ym);
+      }
+    };
+
+    if (rawVal instanceof Date || typeof rawVal === 'number') {
+      addParsed(this.parse(rawVal));
+      return Array.from(months);
+    }
+
+    const str = String(rawVal).trim();
+    const isComposite = str.includes(',') || str.includes(';') || str.includes('&');
+    if (!isComposite) {
+      const direct = this.parse(str);
+      if (direct.isValid) {
+        addParsed(direct);
+        return Array.from(months);
+      }
+    }
+
+    const dateRegexes = [
+      /\b\d{4}[\-\/]\d{1,2}[\-\/]\d{1,2}\b/g,
+      /\b\d{1,2}[\s\-\/\.]*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-\/\.,']*\d{2,4}\b/gi,
+      /\b\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{4}\b/g,
+      /\b\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2}\b/g,
+    ];
+    for (const rx of dateRegexes) {
+      const matches = str.match(rx);
+      if (matches) {
+        for (const m of matches) {
+          addParsed(this.parse(m));
+        }
+      }
+    }
+
+    return Array.from(months);
   }
 
   /**

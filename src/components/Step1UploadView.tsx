@@ -1,173 +1,356 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
-  ArrowRight,
-  ShieldCheck,
-  CheckCircle2,
+  Upload,
   FileSpreadsheet,
-  Info,
-  Layers,
+  Eye,
+  RefreshCw,
+  Trash2,
+  SlidersHorizontal,
+  ArrowRight,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
-import { WorkbookMetadata, WorkbookType, WorkbooksState } from '../types/eil.ts';
-import { WorkbookUploadCard } from './WorkbookUploadCard.tsx';
+import { WorkbooksState, WorkbookMetadata, WorkbookType, MappingsState } from '../types/eil.ts';
 import { QuickPreviewModal } from './QuickPreviewModal.tsx';
 
 interface Step1UploadViewProps {
   workbooks: WorkbooksState;
+  mappings: MappingsState;
   onUpload: (type: WorkbookType, file: File) => Promise<void>;
   onDelete: (type: WorkbookType) => Promise<void>;
-  onProceedToStep2: () => void;
+  onOpenColumnsDrawer: () => void;
+  onProceed: () => void;
+  isProcessing?: boolean;
 }
+
+interface UploadSlotProps {
+  type: WorkbookType;
+  title: string;
+  subtitle: string;
+  optional?: boolean;
+  compact?: boolean;
+  metadata: WorkbookMetadata | null;
+  onUpload: (type: WorkbookType, file: File) => Promise<void>;
+  onDelete: (type: WorkbookType) => Promise<void>;
+  onInspect: (meta: WorkbookMetadata) => void;
+}
+
+const UploadSlot: React.FC<UploadSlotProps> = ({
+  type,
+  title,
+  subtitle,
+  optional = false,
+  compact = false,
+  metadata,
+  onUpload,
+  onDelete,
+  onInspect,
+}) => {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleFile = async (file?: File) => {
+    if (!file) return;
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (!ext || !['xlsx', 'xls', 'xlsm', 'csv'].includes(ext)) {
+      setErrorMsg('Please select a valid Excel file (.xlsx or .xls).');
+      return;
+    }
+
+    setErrorMsg(null);
+    setIsUploading(true);
+    try {
+      await onUpload(type, file);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not process file.');
+    } finally {
+      setIsUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  };
+
+  const activeSheet =
+    metadata?.sheets.find((s) => s.name === metadata.activeSheet) || metadata?.sheets[0];
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        handleFile(e.dataTransfer.files?.[0]);
+      }}
+      className={`bg-white border rounded-xl transition-colors ${
+        isDragging
+          ? 'border-blue-600 bg-blue-50/40'
+          : metadata?.validationStatus === 'ERROR'
+          ? 'border-rose-300'
+          : 'border-slate-200'
+      } ${compact ? 'p-4' : 'p-6'}`}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".xlsx,.xls,.xlsm,.csv"
+        onChange={(e) => handleFile(e.target.files?.[0])}
+        className="hidden"
+        id={`upload-input-${type}`}
+      />
+
+      {!metadata ? (
+        <div
+          className={
+            compact
+              ? 'flex flex-col sm:flex-row sm:items-center justify-between gap-4'
+              : 'flex flex-col items-center text-center py-4'
+          }
+        >
+          <div className={compact ? 'flex items-center gap-3.5 min-w-0' : 'flex flex-col items-center'}>
+            <div
+              className={`rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 ${
+                compact ? 'w-10 h-10' : 'w-11 h-11 mb-3'
+              }`}
+            >
+              {isUploading ? (
+                <Loader2 className="w-5 h-5 animate-spin text-blue-700" />
+              ) : (
+                <Upload className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className={`flex items-center gap-2 ${compact ? '' : 'justify-center'}`}>
+                <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+                {optional && (
+                  <span className="text-xs text-slate-400 font-normal">Optional</span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isUploading}
+            onClick={() => inputRef.current?.click()}
+            className={`px-4 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              compact
+                ? 'text-slate-700 bg-white hover:bg-slate-50 border-slate-200'
+                : 'mt-5 text-blue-700 bg-blue-50/70 hover:bg-blue-100/80 border-blue-200'
+            }`}
+          >
+            {isUploading ? 'Reading...' : 'Choose File'}
+          </button>
+        </div>
+      ) : (
+        <div
+          className={
+            compact
+              ? 'flex flex-col sm:flex-row sm:items-center justify-between gap-4'
+              : 'space-y-4'
+          }
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-slate-500">{title}</span>
+                {optional && <span className="text-xs text-slate-400">· Optional</span>}
+              </div>
+              <p
+                className="text-sm font-semibold text-slate-900 truncate mt-0.5"
+                title={metadata.fileName}
+              >
+                {metadata.fileName}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 mt-1 tabular-nums">
+                <span>{metadata.activeSheet || 'Sheet1'}</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeSheet?.rowCount ?? 0} rows</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeSheet?.columnCount ?? 0} cols</span>
+                {metadata.validationStatus === 'ERROR' && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-rose-600 font-medium">Invalid file</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onInspect(metadata)}
+              className="h-8 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-slate-500" />
+              Inspect
+            </button>
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={() => inputRef.current?.click()}
+              className="h-8 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              {isUploading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              Replace
+            </button>
+            <button
+              type="button"
+              onClick={() => onDelete(type)}
+              className="h-8 w-8 flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+              title={`Remove ${title}`}
+              aria-label={`Remove ${title}`}
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(errorMsg || (metadata?.validationErrors?.length ?? 0) > 0) && (
+        <div className="mt-3 pt-3 border-t border-rose-100 flex items-start gap-2 text-xs text-rose-600">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{errorMsg || metadata?.validationErrors[0]}</span>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const Step1UploadView: React.FC<Step1UploadViewProps> = ({
   workbooks,
+  mappings,
   onUpload,
   onDelete,
-  onProceedToStep2,
+  onOpenColumnsDrawer,
+  onProceed,
+  isProcessing = false,
 }) => {
-  const [previewMeta, setPreviewMeta] = useState<WorkbookMetadata | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<WorkbookMetadata | null>(null);
 
-  const workbookCount = [workbooks.excel1, workbooks.excel2, workbooks.excel3].filter(Boolean).length;
-  const allUploaded = workbookCount === 3;
-  const hasBlockingErrors = [workbooks.excel1, workbooks.excel2, workbooks.excel3].some(
-    (wb) => wb?.validationStatus === 'ERROR'
-  );
-  const canProceed = allUploaded && !hasBlockingErrors;
+  const hasSource = Boolean(workbooks.excel1 || workbooks.excel2);
+  const uploadedList = [workbooks.excel1, workbooks.excel2, workbooks.excel3].filter(
+    Boolean
+  ) as WorkbookMetadata[];
+  const hasParseError = uploadedList.some((w) => w.validationStatus === 'ERROR');
+
+  const mappingIssueCount = (['excel1', 'excel2', 'excel3'] as WorkbookType[]).filter((t) => {
+    if (!workbooks[t]) return false;
+    return mappings[t] && !mappings[t].isValid;
+  }).length;
+
+  const canProceed = hasSource && !hasParseError && !isProcessing;
 
   return (
-    <div className="space-y-6">
-      {/* Top Banner: Workflow Context */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 text-white rounded-2xl p-6 shadow-md border border-slate-700/60">
-        <div className="space-y-2 max-w-3xl">
-          <div className="flex items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-500/20 text-blue-300 border border-blue-400/30">
-              Step 1 of 6
-            </span>
-            <span className="text-xs text-slate-300 font-medium">Source Data Ingestion</span>
-          </div>
-          <h2 className="text-xl font-bold text-white tracking-tight">
-            Upload Source Workbooks
-          </h2>
-          <p className="text-xs text-slate-300 leading-relaxed">
-            Upload the three authoritative Excel workbooks independently. Each workbook undergoes structural
-            validation, worksheet detection, and header inspection prior to dynamic column mapping in Step 2.
-          </p>
-
-          <div className="pt-1 flex flex-wrap items-center gap-4 text-xs text-slate-300">
-            <div className="flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              <span>Zero Hardcoded Positions</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Layers className="w-4 h-4 text-blue-400" />
-              <span>Isolated Server Processing</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <FileSpreadsheet className="w-4 h-4 text-indigo-400" />
-              <span>Non-Destructive Master Output</span>
-            </div>
-          </div>
-        </div>
+    <div className="max-w-4xl mx-auto space-y-6">
+      {/* Clean Page Title */}
+      <div>
+        <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Upload Excel Files</h1>
+        <p className="text-sm text-slate-500 mt-1">
+          Upload Consolidated Report, Call Logs, or both. Manhour Template is optional.
+        </p>
       </div>
 
-      {/* 3 Workbooks Ingestion Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <WorkbookUploadCard
+      {/* Primary Source Files Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <UploadSlot
           type="excel1"
+          title="Consolidated Report"
+          subtitle="Running orders, OCS dates, FD follow-up"
           metadata={workbooks.excel1}
           onUpload={onUpload}
-          onDelete={() => onDelete('excel1')}
-          onOpenPreview={(meta) => setPreviewMeta(meta)}
+          onDelete={onDelete}
+          onInspect={setInspectTarget}
         />
 
-        <WorkbookUploadCard
+        <UploadSlot
           type="excel2"
+          title="Call Logs"
+          subtitle="Inspection visits, QAP approvals, review dates"
           metadata={workbooks.excel2}
           onUpload={onUpload}
-          onDelete={() => onDelete('excel2')}
-          onOpenPreview={(meta) => setPreviewMeta(meta)}
-        />
-
-        <WorkbookUploadCard
-          type="excel3"
-          metadata={workbooks.excel3}
-          onUpload={onUpload}
-          onDelete={() => onDelete('excel3')}
-          onOpenPreview={(meta) => setPreviewMeta(meta)}
+          onDelete={onDelete}
+          onInspect={setInspectTarget}
         />
       </div>
 
-      {/* Audit & Business Rules Notice */}
-      <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 text-xs text-blue-900 flex items-start gap-3">
-        <Info className="w-5 h-5 text-blue-600 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <span className="font-bold text-blue-950">EIL Data Integrity & Rule Directives:</span>
-          <p className="text-blue-800 leading-relaxed text-[11px]">
-            • Columns are <strong>not assumed</strong> to be in fixed physical column indices. Dynamic mapping will occur in Step 2.
-            <br />
-            • OCS date evaluation evaluates the <strong>calendar month window</strong> (26th of previous month to 25th of evaluation month).
-            <br />
-            • Number of Days is <strong>authoritative</strong> for Inspection manhours (working days × 8).
-            <br />
-            • QAP Appl. priority rules strictly preserve <strong>numeric zeroes and decimals</strong> (0.25, 0.5, etc.).
-            <br />
-            • Excel 3 master template is <strong>never destructively modified</strong>; a distinct output workbook is produced.
-          </p>
-        </div>
-      </div>
+      {/* Optional Template File */}
+      <UploadSlot
+        type="excel3"
+        title="Manhour Template"
+        subtitle="Optional — leave empty to generate a fresh statement automatically"
+        optional
+        compact
+        metadata={workbooks.excel3}
+        onUpload={onUpload}
+        onDelete={onDelete}
+        onInspect={setInspectTarget}
+      />
 
-      {/* Bottom Readiness Bar & Proceed Action */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div
-            className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${
-              allUploaded
-                ? 'bg-emerald-100 text-emerald-800'
-                : 'bg-slate-100 text-slate-600'
-            }`}
-          >
-            {workbookCount}/3
-          </div>
-          <div>
-            <div className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+      {/* Clean Action Bar */}
+      <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <div>
+          {uploadedList.length > 0 && (
+            <button
+              type="button"
+              id="edit-columns-btn"
+              onClick={onOpenColumnsDrawer}
+              className={`h-10 px-4 text-xs font-medium rounded-lg border flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                mappingIssueCount > 0
+                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/70'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
               <span>
-                {allUploaded
-                  ? 'All 3 Source Workbooks Ingested'
-                  : `${3 - workbookCount} Workbook${3 - workbookCount > 1 ? 's' : ''} Remaining`}
+                {mappingIssueCount > 0
+                  ? `Edit Columns (${mappingIssueCount} needs check)`
+                  : 'Edit Columns'}
               </span>
-              {canProceed && (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 inline" />
-              )}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {canProceed
-                ? 'Workbook parsing and validation passed. Ready for dynamic column mapping.'
-                : hasBlockingErrors
-                ? 'One or more workbooks failed validation. Please resolve errors before continuing.'
-                : 'Upload all three required workbooks to unlock Step 2.'}
-            </div>
-          </div>
+            </button>
+          )}
         </div>
 
         <button
-          id="proceed-step-2-btn"
           type="button"
-          onClick={onProceedToStep2}
+          id="proceed-step2-btn"
           disabled={!canProceed}
-          className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-xs font-bold shadow-xs transition ${
+          onClick={onProceed}
+          className={`h-10 px-5 text-sm font-medium rounded-lg flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
             canProceed
-              ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
+              ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
               : 'bg-slate-200 text-slate-400 cursor-not-allowed'
           }`}
         >
-          <span>Proceed to Step 2: Inspect & Map Columns</span>
-          <ArrowRight className="w-4 h-4" />
+          {isProcessing ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Loading Jobs...</span>
+            </>
+          ) : (
+            <>
+              <span>Next: Select Jobs</span>
+              <ArrowRight className="w-4 h-4" />
+            </>
+          )}
         </button>
       </div>
 
-      {/* Quick Preview Modal */}
-      {previewMeta && (
-        <QuickPreviewModal metadata={previewMeta} onClose={() => setPreviewMeta(null)} />
-      )}
+      <QuickPreviewModal metadata={inspectTarget} onClose={() => setInspectTarget(null)} />
     </div>
   );
 };

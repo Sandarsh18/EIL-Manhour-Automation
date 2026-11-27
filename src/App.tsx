@@ -5,26 +5,35 @@ import {
   SavedProject,
   MappingsState,
   JobReconciliationSummary,
-  JobCalculationResult,
   ReviewItem,
-  OutputValidationReport,
+  ColumnMappingField,
 } from './types/eil.ts';
 import { EilApi } from './services/api.ts';
 import { Header } from './components/Header.tsx';
-import { WorkflowStepper } from './components/WorkflowStepper.tsx';
 import { Step1UploadView } from './components/Step1UploadView.tsx';
-import { Step2MappingView } from './components/Step2MappingView.tsx';
 import { Step3JobSelectView } from './components/Step3JobSelectView.tsx';
-import { Step4RuleAnalysisView } from './components/Step4RuleAnalysisView.tsx';
-import { Step5ReviewApproveView } from './components/Step5ReviewApproveView.tsx';
-import { Step6OutputView } from './components/Step6OutputView.tsx';
+import { Step3ReviewDownloadView } from './components/Step3ReviewDownloadView.tsx';
+import { ColumnMappingDrawer } from './components/ColumnMappingDrawer.tsx';
 import { SaveProjectModal, LoadProjectModal } from './components/ProjectModal.tsx';
+import { getCurrentMonthInTimeZone, getLocalTimeZone } from './utils/timezoneMonth.ts';
 import { AlertCircle, CheckCircle2 } from 'lucide-react';
 
+const emptyMapping = (workbookType: WorkbookType) => ({
+  workbookType,
+  selectedSheet: '',
+  fields: [],
+  isValid: false,
+  validationErrors: [],
+  validationWarnings: [],
+});
+
 export default function App() {
+  const detectedTimeZone = getLocalTimeZone();
+  const currentTimezoneMonth = getCurrentMonthInTimeZone(detectedTimeZone);
+
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [maxUnlockedStep, setMaxUnlockedStep] = useState<number>(1);
-  const [evaluationMonth, setEvaluationMonth] = useState<string>('2026-08');
+  const [evaluationMonth, setEvaluationMonth] = useState<string>(currentTimezoneMonth);
 
   const [workbooks, setWorkbooks] = useState<WorkbooksState>({
     excel1: null,
@@ -33,89 +42,68 @@ export default function App() {
   });
 
   const [mappings, setMappings] = useState<MappingsState>({
-    excel1: {
-      workbookType: 'excel1',
-      selectedSheet: '',
-      fields: [],
-      isValid: false,
-      validationErrors: [],
-      validationWarnings: [],
-    },
-    excel2: {
-      workbookType: 'excel2',
-      selectedSheet: '',
-      fields: [],
-      isValid: false,
-      validationErrors: [],
-      validationWarnings: [],
-    },
-    excel3: {
-      workbookType: 'excel3',
-      selectedSheet: '',
-      fields: [],
-      isValid: false,
-      validationErrors: [],
-      validationWarnings: [],
-    },
+    excel1: emptyMapping('excel1'),
+    excel2: emptyMapping('excel2'),
+    excel3: emptyMapping('excel3'),
   });
 
   const [reconciliation, setReconciliation] = useState<JobReconciliationSummary | null>(null);
   const [selectedJobs, setSelectedJobs] = useState<string[]>([]);
-  const [calculations, setCalculations] = useState<Record<string, JobCalculationResult>>({});
   const [reviewItems, setReviewItems] = useState<Record<string, ReviewItem>>({});
-  const [outputReport, setOutputReport] = useState<OutputValidationReport | null>(null);
 
   const [projects, setProjects] = useState<SavedProject[]>([]);
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
+  const [isColumnsDrawerOpen, setIsColumnsDrawerOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
 
   const [toastMessage, setToastMessage] = useState<{
-    type: 'success' | 'error' | 'info';
+    type: 'success' | 'error';
     text: string;
   } | null>(null);
 
-  // Start with empty workbook slots on app load while preserving Saved Projects
   useEffect(() => {
     loadInitialData();
   }, []);
 
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToastMessage({ type, text });
+    setTimeout(() => {
+      setToastMessage((prev) => (prev?.text === text ? null : prev));
+    }, 3500);
+  };
+
   const loadInitialData = async () => {
     try {
+      const autoMonth = getCurrentMonthInTimeZone(detectedTimeZone);
+      setEvaluationMonth(autoMonth);
+
       await EilApi.resetWorkbooks();
+      await EilApi.syncWorkflowStep(1, autoMonth);
+
       setWorkbooks({ excel1: null, excel2: null, excel3: null });
-      setCalculations({});
       setReviewItems({});
-      setOutputReport(null);
       setReconciliation(null);
       setSelectedJobs([]);
       setCurrentStep(1);
       setMaxUnlockedStep(1);
 
       const session = await EilApi.getSessionState();
-      if (session) {
-        if (session.mappings) setMappings(session.mappings);
-        if (session.evaluationMonth) setEvaluationMonth(session.evaluationMonth);
+      if (session?.mappings) {
+        setMappings(session.mappings);
       }
 
       const projList = await EilApi.listProjects();
       if (projList) setProjects(projList);
-    } catch (err: any) {
-      console.warn('Could not load initial server state:', err);
+    } catch (err) {
+      console.warn('Could not load initial state:', err);
     }
   };
 
-  const showToast = (type: 'success' | 'error' | 'info', text: string) => {
-    setToastMessage({ type, text });
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 4000);
-  };
-
-  const unlockStep = (step: number) => {
-    setMaxUnlockedStep((prev) => Math.max(prev, step));
-    setCurrentStep(step);
-    EilApi.syncWorkflowStep(step, evaluationMonth).catch(console.error);
+  const hasValidSource = (wb: WorkbooksState) => {
+    const hasOne = Boolean(wb.excel1 || wb.excel2);
+    const uploaded = [wb.excel1, wb.excel2, wb.excel3].filter(Boolean);
+    return hasOne && uploaded.every((w) => w?.validationStatus !== 'ERROR');
   };
 
   // Step 1: Upload / Replace / Delete
@@ -125,25 +113,15 @@ export default function App() {
       const nextWorkbooks = { ...workbooks, [type]: meta };
       setWorkbooks(nextWorkbooks);
 
-      // Fetch refreshed mapping configs
       const updatedMappings = await EilApi.getMappings();
       setMappings(updatedMappings);
 
-      // Invalidate downstream calculations, reconciliation, and job selection
-      setCalculations({});
-      setReviewItems({});
-      setOutputReport(null);
       setReconciliation(null);
       setSelectedJobs([]);
+      setReviewItems({});
+      setMaxUnlockedStep(1);
 
-      const allReady =
-        Boolean(nextWorkbooks.excel1 && nextWorkbooks.excel2 && nextWorkbooks.excel3) &&
-        [nextWorkbooks.excel1, nextWorkbooks.excel2, nextWorkbooks.excel3].every(
-          (w) => w?.validationStatus !== 'ERROR'
-        );
-      setMaxUnlockedStep(allReady ? 2 : 1);
-
-      showToast('success', `Uploaded & parsed ${meta.fileName} successfully.`);
+      showToast('success', `Uploaded ${meta.fileName}`);
     } catch (err: any) {
       showToast('error', err.message || `Failed to upload ${type}`);
       throw err;
@@ -153,22 +131,21 @@ export default function App() {
   const handleDelete = async (type: WorkbookType) => {
     try {
       await EilApi.deleteWorkbook(type);
-      setWorkbooks((prev) => ({ ...prev, [type]: null }));
+      const nextWorkbooks = { ...workbooks, [type]: null };
+      setWorkbooks(nextWorkbooks);
 
       const updatedMappings = await EilApi.getMappings();
       setMappings(updatedMappings);
 
-      setCalculations({});
-      setReviewItems({});
-      setOutputReport(null);
       setReconciliation(null);
       setSelectedJobs([]);
+      setReviewItems({});
       setCurrentStep(1);
       setMaxUnlockedStep(1);
 
-      showToast('info', `Removed ${type.toUpperCase()} from active session.`);
+      showToast('success', 'File removed.');
     } catch (err: any) {
-      showToast('error', err.message || `Failed to remove ${type}`);
+      showToast('error', err.message || 'Could not remove file.');
     }
   };
 
@@ -176,338 +153,343 @@ export default function App() {
     try {
       await EilApi.resetWorkbooks();
       setWorkbooks({ excel1: null, excel2: null, excel3: null });
-      const updatedMappings = await EilApi.getMappings();
-      setMappings(updatedMappings);
-      setCalculations({});
-      setReviewItems({});
-      setOutputReport(null);
       setReconciliation(null);
       setSelectedJobs([]);
+      setReviewItems({});
       setCurrentStep(1);
       setMaxUnlockedStep(1);
-      showToast('info', 'All active workbooks have been reset.');
+      showToast('success', 'All uploaded files cleared.');
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to reset workbooks.');
+      showToast('error', err.message || 'Could not clear files.');
     }
   };
 
-  // Step 2 -> Step 3 Transition
-  const handleProceedToStep3 = async () => {
+  const handleUpdateMapping = async (
+    type: WorkbookType,
+    sheetName: string,
+    fields: ColumnMappingField[]
+  ) => {
     try {
-      setIsProcessing(true);
-      const summary = await EilApi.reconcileJobs();
-      setReconciliation(summary);
+      const updated = await EilApi.updateMapping(type, sheetName, fields);
+      setMappings(updated);
 
-      // Default selected jobs to all jobs if none selected
-      if (selectedJobs.length === 0) {
-        setSelectedJobs(summary.jobs.map((j) => j.jobNumber));
+      // Re-run active step in place so column fixes immediately refresh fetched data without losing progress
+      if (currentStep >= 2 && hasValidSource(workbooks)) {
+        const recon = await EilApi.reconcileJobs(evaluationMonth);
+        setReconciliation(recon);
+        const validSet = new Set(recon.jobs.map((j) => j.jobNumber));
+        const keptSelected = selectedJobs.filter((j) => validSet.has(j));
+        setSelectedJobs(keptSelected);
+
+        if (currentStep === 3 && keptSelected.length > 0) {
+          await EilApi.runRuleAnalysis(keptSelected, evaluationMonth);
+          const rev = await EilApi.getReviewItems();
+          setReviewItems(rev);
+          showToast('success', 'Column updated and manhours recalculated.');
+        } else {
+          setReviewItems({});
+          if (currentStep === 3) {
+            setCurrentStep(2);
+            setMaxUnlockedStep(2);
+          }
+          showToast('success', 'Column mapping updated.');
+        }
+      } else {
+        setReconciliation(null);
+        setSelectedJobs([]);
+        setReviewItems({});
+        setMaxUnlockedStep(1);
+      }
+    } catch (err: any) {
+      showToast('error', err.message || 'Could not update column mapping.');
+    }
+  };
+
+  // Step 1 -> Step 2 (Discover all jobs across Excel 1 & Excel 2, starting unchecked)
+  const handleProceedToSelectJobs = async () => {
+    if (!hasValidSource(workbooks)) {
+      showToast('error', 'Upload Consolidated Report or Call Logs first.');
+      return;
+    }
+    setIsProcessing(true);
+    try {
+      const validation = await EilApi.validateMappings();
+      if (!validation.isValid) {
+        setIsColumnsDrawerOpen(true);
+        showToast('error', validation.errors[0] || 'Check column mappings before continuing.');
+        return;
       }
 
-      unlockStep(3);
-      showToast('success', `Reconciled ${summary.totalJobs} jobs across workbooks.`);
+      const recon = await EilApi.reconcileJobs(evaluationMonth);
+      setReconciliation(recon);
+      setSelectedJobs([]);
+      setReviewItems({});
+      setCurrentStep(2);
+      setMaxUnlockedStep(2);
+      EilApi.syncWorkflowStep(2, evaluationMonth).catch(console.error);
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to reconcile jobs');
+      showToast('error', err.message || 'Could not load jobs from uploaded files.');
     } finally {
       setIsProcessing(false);
     }
   };
 
-  // Step 3 -> Step 4 Transition
-  const handleProceedToStep4 = async () => {
+  const handleSelectedJobsChange = (jobs: string[]) => {
+    setSelectedJobs(jobs);
+    setReviewItems({});
+    setMaxUnlockedStep(2);
+  };
+
+  // Step 2 -> Step 3 (Calculate strictly selected jobs & jump directly to Review & Download)
+  const handleCalculateSelected = async () => {
+    if (selectedJobs.length === 0) {
+      showToast('error', 'Select at least one job first.');
+      return;
+    }
+    setIsProcessing(true);
     try {
-      setIsProcessing(true);
-      const results = await EilApi.runRuleAnalysis(selectedJobs, evaluationMonth);
-      setCalculations(results);
-      unlockStep(4);
-      showToast('success', `Evaluated rules for ${Object.keys(results).length} jobs.`);
+      await EilApi.runRuleAnalysis(selectedJobs, evaluationMonth);
+      const rev = await EilApi.getReviewItems();
+      setReviewItems(rev);
+      setCurrentStep(3);
+      setMaxUnlockedStep(3);
+      EilApi.syncWorkflowStep(3, evaluationMonth).catch(console.error);
     } catch (err: any) {
-      showToast('error', err.message || 'Rule analysis execution failed');
+      showToast('error', err.message || 'Could not calculate selected jobs.');
     } finally {
       setIsProcessing(false);
     }
   };
 
-  // Re-run rule analysis in Step 4
-  const handleRunAnalysis = async () => {
-    try {
-      setIsProcessing(true);
-      const results = await EilApi.runRuleAnalysis(selectedJobs, evaluationMonth);
-      setCalculations(results);
-      showToast('success', `Rules re-evaluated successfully for ${evaluationMonth}.`);
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to re-run analysis');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  // Step 4 -> Step 5 Transition
-  const handleProceedToStep5 = async () => {
-    try {
-      setIsProcessing(true);
-      const items = await EilApi.getReviewItems();
-      setReviewItems(items);
-      unlockStep(5);
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to load review items');
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
-  // Step 5 Review Actions
+  // Step 3: Inline Edits, Row Delete, and 1-Click Excel Download
   const handleUpdateReviewItem = async (jobNumber: string, updates: Partial<ReviewItem>) => {
     try {
       const updated = await EilApi.updateReviewItem(jobNumber, updates);
       setReviewItems((prev) => ({ ...prev, [jobNumber]: updated }));
-      showToast('info', `Updated review for Job ${jobNumber}`);
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to update review item');
-    }
-  };
-
-  const handleApproveAll = async () => {
-    try {
-      const updated = await EilApi.approveAllReviews();
-      setReviewItems(updated);
-      showToast('success', 'All non-blocked jobs approved successfully.');
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to approve reviews');
-    }
-  };
-
-  const handleUnapproveAll = async () => {
-    try {
-      const updated = await EilApi.unapproveAllReviews();
-      setReviewItems(updated);
-      showToast('info', 'All jobs reset to Pending approval.');
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to reset reviews to Pending');
-    }
-  };
-
-  const handleDeleteAllReviews = async () => {
-    try {
-      const updated = await EilApi.deleteAllReviews();
-      setReviewItems(updated);
-      showToast('info', 'All review jobs cleared from active scope.');
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to delete reviews');
+      showToast('error', err.message || 'Could not save change.');
     }
   };
 
   const handleDeleteReviewItem = async (jobNumber: string) => {
-    if (!jobNumber || typeof jobNumber !== 'string' || !jobNumber.trim()) return;
-    const targetJob = jobNumber.trim();
     try {
-      const updated = await EilApi.deleteReviewItem(targetJob);
+      const updated = await EilApi.deleteReviewItem(jobNumber);
       setReviewItems(updated);
-      setCalculations((prev) => {
-        const copy = { ...prev };
-        delete copy[targetJob];
-        delete copy[targetJob.toUpperCase()];
-        return copy;
-      });
-      setSelectedJobs((prev) => prev.filter((j) => j && j.trim() !== targetJob && j.trim().toUpperCase() !== targetJob.toUpperCase()));
-      setOutputReport(null);
-      showToast('info', `Job ${targetJob} deleted from authoritative dataset.`);
+      setSelectedJobs((prev) => prev.filter((j) => j !== jobNumber));
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to delete job review item');
+      showToast('error', err.message || 'Could not remove job.');
     }
   };
 
-  // Step 5 -> Step 6 Transition & Output Generation
-  const handleProceedToStep6 = async () => {
+  const handleDownloadExcel = async (): Promise<string | null> => {
+    setIsProcessing(true);
     try {
-      setIsProcessing(true);
       const report = await EilApi.generateOutput();
-      setOutputReport(report);
-      unlockStep(6);
-      showToast('success', 'Master output workbook generated successfully!');
+      const { blob, fileName: blobName } = await EilApi.downloadOutputBlob();
+      const fileName =
+        blobName || report?.generatedOutput?.fileName || `EIL_Manhour_${evaluationMonth}.xlsx`;
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      showToast('success', `Downloaded ${fileName}`);
+      return fileName;
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to generate output workbook');
+      showToast('error', err.message || 'Could not generate Excel file.');
+      return null;
     } finally {
       setIsProcessing(false);
     }
   };
 
-  const handleGenerateOutput = async () => {
-    try {
+  // Evaluation Month Change (auto-refreshes active Step 2 or Step 3)
+  const handleEvaluationMonthChange = async (month: string) => {
+    setEvaluationMonth(month);
+    EilApi.syncWorkflowStep(currentStep, month).catch(console.error);
+
+    if (currentStep === 2 && hasValidSource(workbooks)) {
+      try {
+        const recon = await EilApi.reconcileJobs(month);
+        setReconciliation(recon);
+      } catch (err) {
+        console.warn('Could not refresh jobs for month change:', err);
+      }
+    } else if (currentStep === 3 && selectedJobs.length > 0 && hasValidSource(workbooks)) {
       setIsProcessing(true);
-      const report = await EilApi.generateOutput();
-      setOutputReport(report);
-      showToast('success', 'Output workbook regenerated successfully!');
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to generate output workbook');
-    } finally {
-      setIsProcessing(false);
+      try {
+        const recon = await EilApi.reconcileJobs(month);
+        setReconciliation(recon);
+        await EilApi.runRuleAnalysis(selectedJobs, month);
+        const rev = await EilApi.getReviewItems();
+        setReviewItems(rev);
+      } catch (err: any) {
+        showToast('error', err.message || 'Could not recalculate for selected month.');
+      } finally {
+        setIsProcessing(false);
+      }
     }
   };
 
-  // Project Persistence
+  // Saved Projects
   const handleSaveProject = async (name: string, description: string) => {
-    const saved = await EilApi.saveProject(name, description);
-    const updatedProjects = await EilApi.listProjects();
-    setProjects(updatedProjects);
-    showToast('success', `Project "${saved.name}" saved successfully.`);
+    try {
+      await EilApi.saveProject(name, description);
+      const updatedList = await EilApi.listProjects();
+      setProjects(updatedList);
+      showToast('success', `Saved "${name}"`);
+    } catch (err: any) {
+      showToast('error', err.message || 'Could not save project.');
+      throw err;
+    }
   };
 
   const handleLoadProject = async (id: string) => {
-    const loaded = await EilApi.loadProject(id);
-    if (loaded) {
-      setWorkbooks(loaded.workbooksState);
-      if (loaded.mappingsState) setMappings(loaded.mappingsState);
-      if (loaded.evaluationMonth) setEvaluationMonth(loaded.evaluationMonth);
-      if (loaded.selectedJobs) setSelectedJobs(loaded.selectedJobs);
-      if (loaded.calculations) setCalculations(loaded.calculations);
-      if (loaded.reviewItems) setReviewItems(loaded.reviewItems);
-      if (loaded.outputReport) setOutputReport(loaded.outputReport);
-      if (loaded.currentStep) {
-        setCurrentStep(loaded.currentStep);
-        setMaxUnlockedStep(Math.max(maxUnlockedStep, loaded.currentStep));
+    try {
+      const proj = await EilApi.loadProject(id);
+      const restoredWorkbooks = await EilApi.fetchWorkbooks();
+      const session = await EilApi.getSessionState();
+
+      setWorkbooks(restoredWorkbooks);
+      if (session?.mappings) setMappings(session.mappings);
+
+      const targetMonth = proj.evaluationMonth || session?.evaluationMonth || evaluationMonth;
+      setEvaluationMonth(targetMonth);
+
+      const restoredSelected = session?.selectedJobs || proj.selectedJobs || [];
+      setSelectedJobs(restoredSelected);
+
+      if (hasValidSource(restoredWorkbooks)) {
+        const recon = await EilApi.reconcileJobs(targetMonth);
+        setReconciliation(recon);
+      } else {
+        setReconciliation(null);
       }
-      showToast('success', `Restored project "${loaded.name}".`);
+
+      const rev = await EilApi.getReviewItems();
+      setReviewItems(rev || {});
+
+      const hasRev = Object.keys(rev || {}).length > 0;
+      const mappedStep = hasRev ? 3 : hasValidSource(restoredWorkbooks) ? 2 : 1;
+      setCurrentStep(mappedStep);
+      setMaxUnlockedStep(mappedStep);
+
+      showToast('success', `Loaded "${proj.name}"`);
+    } catch (err: any) {
+      showToast('error', err.message || 'Could not load project.');
+      throw err;
     }
   };
 
   const handleDeleteProject = async (id: string) => {
-    await EilApi.deleteProject(id);
-    const updatedProjects = await EilApi.listProjects();
-    setProjects(updatedProjects);
-    showToast('info', 'Project deleted.');
+    try {
+      await EilApi.deleteProject(id);
+      const updatedList = await EilApi.listProjects();
+      setProjects(updatedList);
+      showToast('success', 'Project deleted.');
+    } catch (err: any) {
+      showToast('error', err.message || 'Could not delete project.');
+    }
   };
 
-  const hasWorkbooks = Boolean(workbooks.excel1 || workbooks.excel2 || workbooks.excel3);
-  const canProceedToStep2 =
-    Boolean(workbooks.excel1 && workbooks.excel2 && workbooks.excel3) &&
-    [workbooks.excel1, workbooks.excel2, workbooks.excel3].every((w) => w?.validationStatus !== 'ERROR');
+  const hasAnyWorkbook = Boolean(workbooks.excel1 || workbooks.excel2 || workbooks.excel3);
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans">
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div className="fixed bottom-5 right-5 z-50 animate-in fade-in slide-in-from-bottom-5">
-          <div
-            className={`flex items-center gap-2.5 px-4 py-2.5 rounded-lg shadow-xl text-xs font-medium border ${
-              toastMessage.type === 'success'
-                ? 'bg-emerald-900 text-emerald-100 border-emerald-700'
-                : toastMessage.type === 'error'
-                ? 'bg-rose-900 text-rose-100 border-rose-700'
-                : 'bg-slate-900 text-slate-100 border-slate-700'
-            }`}
-          >
-            {toastMessage.type === 'success' && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
-            {toastMessage.type === 'error' && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />}
-            <span>{toastMessage.text}</span>
-          </div>
-        </div>
-      )}
-
-      {/* Top Application Header */}
+    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900">
       <Header
-        evaluationMonth={evaluationMonth}
-        onEvaluationMonthChange={(month) => {
-          setEvaluationMonth(month);
-          EilApi.syncWorkflowStep(currentStep, month).catch(console.error);
+        currentStep={currentStep}
+        maxUnlockedStep={maxUnlockedStep}
+        onSelectStep={(step) => {
+          if (step <= maxUnlockedStep) setCurrentStep(step);
         }}
+        evaluationMonth={evaluationMonth}
+        detectedTimeZone={detectedTimeZone}
+        currentTimezoneMonth={currentTimezoneMonth}
+        onEvaluationMonthChange={handleEvaluationMonthChange}
         onOpenSaveModal={() => setIsSaveModalOpen(true)}
         onOpenLoadModal={() => setIsLoadModalOpen(true)}
         onReset={handleReset}
-        hasWorkbooks={hasWorkbooks}
+        hasWorkbooks={hasAnyWorkbook}
       />
 
-      {/* Workflow Stepper Bar */}
-      <WorkflowStepper
-        currentStep={currentStep}
-        maxUnlockedStep={maxUnlockedStep}
-        onStepClick={(step) => setCurrentStep(step)}
-        canProceedToStep2={canProceedToStep2}
-      />
+      {/* Toast Notification */}
+      {toastMessage && (
+        <div
+          role="status"
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-lg shadow-lg border text-xs font-medium bg-white ${
+            toastMessage.type === 'success'
+              ? 'border-emerald-200 text-emerald-800'
+              : 'border-rose-200 text-rose-800'
+          }`}
+        >
+          {toastMessage.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          )}
+          <span>{toastMessage.text}</span>
+        </div>
+      )}
 
-      {/* Main View Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      {/* Main Workspace */}
+      <main className="flex-1 w-full px-4 sm:px-6 py-8">
         {currentStep === 1 && (
           <Step1UploadView
             workbooks={workbooks}
+            mappings={mappings}
             onUpload={handleUpload}
             onDelete={handleDelete}
-            onProceedToStep2={() => {
-              unlockStep(2);
-            }}
+            onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
+            onProceed={handleProceedToSelectJobs}
+            isProcessing={isProcessing}
           />
         )}
 
         {currentStep === 2 && (
-          <Step2MappingView
-            workbooks={workbooks}
-            mappings={mappings}
-            onMappingsChange={(updated) => setMappings(updated)}
-            onBackToStep1={() => setCurrentStep(1)}
-            onProceedToStep3={handleProceedToStep3}
+          <Step3JobSelectView
+            reconciliation={reconciliation}
+            selectedJobs={selectedJobs}
+            evaluationMonth={evaluationMonth}
+            onSelectedJobsChange={handleSelectedJobsChange}
+            onSwitchMonth={handleEvaluationMonthChange}
+            onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
+            onBack={() => setCurrentStep(1)}
+            onProceed={handleCalculateSelected}
+            isRunning={isProcessing}
           />
         )}
 
         {currentStep === 3 && (
-          <Step3JobSelectView
-            reconciliation={reconciliation}
-            selectedJobs={selectedJobs}
-            onSelectedJobsChange={setSelectedJobs}
-            onBackToStep2={() => setCurrentStep(2)}
-            onProceedToStep4={handleProceedToStep4}
-          />
-        )}
-
-        {currentStep === 4 && (
-          <Step4RuleAnalysisView
-            calculations={calculations}
-            selectedJobs={selectedJobs}
-            evaluationMonth={evaluationMonth}
-            onEvaluationMonthChange={(m) => {
-              setEvaluationMonth(m);
-              EilApi.syncWorkflowStep(currentStep, m).catch(console.error);
-            }}
-            onRunAnalysis={handleRunAnalysis}
-            onBackToStep3={() => setCurrentStep(3)}
-            onProceedToStep5={handleProceedToStep5}
-            isLoading={isProcessing}
-          />
-        )}
-
-        {currentStep === 5 && (
-          <Step5ReviewApproveView
-            reviewItems={reviewItems}
-            onUpdateReviewItem={handleUpdateReviewItem}
-            onApproveAll={handleApproveAll}
-            onUnapproveAll={handleUnapproveAll}
-            onDeleteAll={handleDeleteAllReviews}
-            onDeleteReviewItem={handleDeleteReviewItem}
-            onBackToStep4={() => setCurrentStep(4)}
-            onProceedToStep6={handleProceedToStep6}
-            isGenerating={isProcessing}
-          />
-        )}
-
-        {currentStep === 6 && (
-          <Step6OutputView
-            outputReport={outputReport}
+          <Step3ReviewDownloadView
             reviewItems={reviewItems}
             evaluationMonth={evaluationMonth}
-            onGenerateOutput={handleGenerateOutput}
-            onBackToStep5={() => setCurrentStep(5)}
-            isGenerating={isProcessing}
+            suggestedEvaluationMonth={reconciliation?.suggestedEvaluationMonth}
+            onUpdateItem={handleUpdateReviewItem}
+            onDeleteItem={handleDeleteReviewItem}
+            onDownloadExcel={handleDownloadExcel}
+            onSwitchMonth={handleEvaluationMonthChange}
+            onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
+            onBack={() => setCurrentStep(2)}
+            isDownloading={isProcessing}
           />
         )}
       </main>
 
-      {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 py-3 text-center text-xs text-slate-500">
-        <div className="max-w-7xl mx-auto px-4 flex items-center justify-between">
-          <span>EIL Manhour Automation & Audit • Engineers India Limited Compliance Engine</span>
-          <span className="font-mono text-[11px] text-slate-400">Production Build v2.0</span>
-        </div>
-      </footer>
+      {/* Optional Column Mapping Drawer */}
+      <ColumnMappingDrawer
+        isOpen={isColumnsDrawerOpen}
+        onClose={() => setIsColumnsDrawerOpen(false)}
+        workbooks={workbooks}
+        mappings={mappings}
+        onUpdateMapping={handleUpdateMapping}
+      />
 
-      {/* Modals */}
+      {/* Saved Project Modals */}
       <SaveProjectModal
         isOpen={isSaveModalOpen}
         onClose={() => setIsSaveModalOpen(false)}

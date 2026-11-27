@@ -23,7 +23,7 @@ const upload = multer({
   },
 });
 
-app.use(express.json());
+app.use(express.json({ limit: '60mb' }));
 
 // Initialize persistent storage directory
 ProjectStorage.init();
@@ -88,6 +88,36 @@ app.post('/api/workbooks/upload/:workbookType', (req, res) => {
   });
 });
 
+app.post('/api/workbooks/upload-json/:workbookType', (req, res) => {
+  const workbookType = req.params.workbookType as WorkbookType;
+  if (!['excel1', 'excel2', 'excel3'].includes(workbookType)) {
+    return res.status(400).json({
+      success: false,
+      error: `Invalid workbook type: "${workbookType}". Must be excel1, excel2, or excel3.`,
+    });
+  }
+
+  const { fileName, base64Data } = req.body || {};
+  if (!fileName || !base64Data || typeof base64Data !== 'string') {
+    return res.status(400).json({
+      success: false,
+      error: 'fileName and base64Data are required.',
+    });
+  }
+
+  try {
+    const buffer = Buffer.from(base64Data, 'base64');
+    const metadata = ProjectStorage.saveUploadedWorkbook(workbookType, String(fileName), buffer);
+    return res.json({ success: true, data: metadata });
+  } catch (err: any) {
+    console.error(`JSON upload error for ${workbookType}:`, err);
+    return res.status(500).json({
+      success: false,
+      error: `Failed to process ${workbookType}: ${err.message || err}`,
+    });
+  }
+});
+
 app.delete('/api/workbooks/:workbookType', (req, res) => {
   const workbookType = req.params.workbookType as WorkbookType;
   if (!['excel1', 'excel2', 'excel3'].includes(workbookType)) {
@@ -113,11 +143,17 @@ app.get('/api/mappings', (_req, res) => {
 });
 
 app.post('/api/mappings/validate', (_req, res) => {
+  const workbooks = ProjectStorage.getWorkbooksState();
   const mappings = ProjectStorage.getMappingsState();
   const errors: string[] = [];
   const warnings: string[] = [];
 
+  if (!workbooks.excel1 && !workbooks.excel2) {
+    errors.push('Upload at least one source file (Consolidated Report or Call Logs).');
+  }
+
   (['excel1', 'excel2', 'excel3'] as WorkbookType[]).forEach((type) => {
+    if (!workbooks[type]) return;
     const m = mappings[type];
     if (!m) {
       errors.push(`${type.toUpperCase()} mapping is missing.`);

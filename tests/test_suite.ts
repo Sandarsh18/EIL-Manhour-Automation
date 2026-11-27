@@ -1,6 +1,7 @@
 import { EilDateParser } from '../server/dateParser';
 import { ExcelService } from '../server/excelService';
 import { ProjectStorage } from '../server/storage';
+import { getCurrentMonthInTimeZone } from '../src/utils/timezoneMonth';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
 
@@ -376,8 +377,14 @@ console.log('\n[2] Comprehensive 20-Point Verification Matrix:');
   );
   const discoveredJobNos = reconTest.jobs.map((j) => j.jobNumber);
   assert(discoveredJobNos.includes('B114'), 'Point 14: Excel 1 job included');
-  assert(discoveredJobNos.includes('B115'), 'Point 14: PM Call Logs current-month job included (Case C)');
-  assert(!discoveredJobNos.includes('B999'), 'Point 15: PM Call Logs historical-only job excluded (Case D)');
+  assert(discoveredJobNos.includes('B115'), 'Point 14: PM Call Logs current-month job included');
+  assert(discoveredJobNos.includes('B999'), 'Point 15: PM Call Logs job B999 is discovered even with out-of-month calls');
+  const b999Recon = reconTest.jobs.find((j) => j.jobNumber === 'B999');
+  assertEqual(
+    b999Recon?.excel2EligibilityStatus,
+    'No Eligible Calls',
+    'Point 15: Out-of-month Excel 2 job is flagged as No Eligible Calls'
+  );
 
   // POINT 16: Existing Excel 1 rules (Orders for FD strict logic & Expediting formula)
   const rowsExcel1 = [
@@ -620,92 +627,101 @@ async function testExcel3Generation() {
 
   // Physically inspect the generated ExcelJS workbook
   const verifyWb = new ExcelJS.Workbook();
-  await verifyWb.xlsx.load(genResult.buffer);
+  await verifyWb.xlsx.load(Buffer.from(genResult.buffer) as any);
 
   const mainSheet = verifyWb.worksheets[0];
   assert(mainSheet !== undefined, 'Point 20: Main output worksheet exists');
 
-  // Verify headers: 12 columns
+  // Verify headers: 11 columns (FOI Number column removed)
   const headerRow = mainSheet.getRow(3);
   assertEqual(headerRow.getCell(1).value, 'S.No', 'Point 18: Col 1 is S.No');
   assertEqual(headerRow.getCell(2).value, 'Job No', 'Point 18: Col 2 is Job No');
-  assertEqual(headerRow.getCell(3).value, 'FOI Number', 'Point 18: Col 3 is FOI Number');
-  assertEqual(headerRow.getCell(4).value, 'No. of Running orders', 'Col 4 is No. of Running orders');
-  assertEqual(headerRow.getCell(5).value, 'Orders for FD f/up', 'Col 5 is Orders for FD f/up');
-  assertEqual(headerRow.getCell(6).value, 'OCS done', 'Col 6 is OCS done');
-  assertEqual(headerRow.getCell(7).value, 'Exp.', 'Col 7 is Exp.');
-  assertEqual(headerRow.getCell(8).value, 'Inspn', 'Col 8 is Inspn');
-  assertEqual(headerRow.getCell(9).value, 'Others', 'Col 9 is Others');
-  assertEqual(headerRow.getCell(10).value, 'Meeting', 'Col 10 is Meeting');
-  assertEqual(headerRow.getCell(11).value, 'Total', 'Col 11 is Total');
-  assertEqual(headerRow.getCell(12).value, '*Others/ Remarks', 'Point 10: Col 12 is *Others/ Remarks');
+  assertEqual(headerRow.getCell(3).value, 'No. of Running orders', 'Col 3 is No. of Running orders (FOI Number omitted)');
+  assertEqual(headerRow.getCell(4).value, 'Orders for FD f/up', 'Col 4 is Orders for FD f/up');
+  assertEqual(headerRow.getCell(5).value, 'OCS done', 'Col 5 is OCS done');
+  assertEqual(headerRow.getCell(6).value, 'Exp.', 'Col 6 is Exp.');
+  assertEqual(headerRow.getCell(7).value, 'Inspn', 'Col 7 is Inspn');
+  assertEqual(headerRow.getCell(8).value, 'Others', 'Col 8 is Others');
+  assertEqual(headerRow.getCell(9).value, 'Meeting', 'Col 9 is Meeting');
+  assertEqual(headerRow.getCell(10).value, 'Total', 'Col 10 is Total');
+  assertEqual(headerRow.getCell(11).value, '*Others/ Remarks', 'Point 10: Col 11 is *Others/ Remarks');
+  assertEqual(headerRow.getCell(12).value, null, 'Output sheet has 11 columns total (no trailing Col 12)');
 
   // Check row 4 (B269)
   const r4 = mainSheet.getRow(4);
   assertEqual(r4.getCell(1).value, 1, 'Row 4 S.No is 1');
   assertEqual(r4.getCell(2).value, 'B269', 'Row 4 Job No is B269');
-  assertEqual(r4.getCell(3).value, 'FOI-2691', 'Point 18: Row 4 FOI Number is FOI-2691');
-  assertEqual(r4.getCell(7).value, 4, 'Row 4 Expediting is 4');
-  assertEqual(r4.getCell(8).value, 16, 'Row 4 Inspection is 16');
-  assertEqual(r4.getCell(9).value, 1.5, 'Row 4 Others is 1.5');
-  const r4Formula = (r4.getCell(11).value as any)?.formula;
-  assertEqual(r4Formula, 'G4+H4+I4+J4', 'Point 17: Row 4 Total has live formula =G4+H4+I4+J4');
+  assertEqual(r4.getCell(6).value, 4, 'Row 4 Expediting is 4');
+  assertEqual(r4.getCell(7).value, 16, 'Row 4 Inspection is 16');
+  assertEqual(r4.getCell(8).value, 1.5, 'Row 4 Others is 1.5');
+  const r4Formula = (r4.getCell(10).value as any)?.formula;
+  assertEqual(r4Formula, 'F4+G4+H4+I4', 'Point 17: Row 4 Total has live formula =F4+G4+H4+I4');
 
-  // Check Column 12 (*Others/ Remarks) for B269
-  const r4Remarks = String(r4.getCell(12).value ?? '');
+  // Check Column 11 (*Others/ Remarks) for B269: Short-form non-zero summary + merged QAP/Review lines
+  const r4Remarks = String(r4.getCell(11).value ?? '');
   const r4RemarksLines = r4Remarks.split('\n');
 
-  // POINT 10: Only Others (QAP/Review) records appear, merged by (Contractor, Supplier, Item) with summed Days
-  assertEqual(r4RemarksLines.length, 2, 'Point 10: Exactly 2 merged Others lines appear in Column 12 (Inspection & Excluded omitted, duplicates merged)');
+  assertEqual(
+    r4RemarksLines.length,
+    3,
+    'Point 10: 1 short-form non-zero summary line + 2 merged Others lines appear in Column 11'
+  );
+  assertEqual(
+    r4RemarksLines[0],
+    'RO: 1 | OCS: 1 | Exp: 4 MH | Inspn: 16 MH | Others: 1.5 MH | Total: 21.5 MH',
+    'Point 10: First line contains concise non-zero summary omitting empty/zero fields (FD, Mtg omitted)'
+  );
 
   // POINT 11: Exact format Contractor: ... | Supplier: ... | Item: ... | Days: ... (0.5 + 0.5 = 1)
   assertEqual(
-    r4RemarksLines[0],
+    r4RemarksLines[1],
     'Contractor: Larsen & Toubro | Supplier: Sulzer Pumps India | Item: Mechanical Seals & Spares | Days: 1',
     'Point 11: Merged QAP+Review entry sums Days (0.5 + 0.5 = 1) without duplicating Contractor/Supplier/Item'
   );
 
   // POINT 12: Missing Contractor displays 'Not Available'
   assertEqual(
-    r4RemarksLines[1],
+    r4RemarksLines[2],
     'Contractor: Not Available | Supplier: EagleBurgmann | Item: Gaskets | Days: 0.5',
     'Point 12: Call 3 with blank contractor displays "Contractor: Not Available"'
   );
 
   // Check text wrap and dynamic row height on Row 4
-  assert(r4.getCell(12).alignment?.wrapText === true, 'Point 20: Cell 12 has wrapText enabled');
+  assert(r4.getCell(11).alignment?.wrapText === true, 'Point 20: Cell 11 has wrapText enabled');
   assert((r4.height ?? 0) >= 35, `Point 20: Row 4 height is dynamically adjusted (height: ${r4.height})`);
 
-  // Check Column 12 width
-  const col12 = mainSheet.getColumn(12);
-  assert((col12.width ?? 0) >= 50, `Point 20: Column 12 width is expanded (width: ${col12.width})`);
+  // Check Column 11 width
+  const col11 = mainSheet.getColumn(11);
+  assert((col11.width ?? 0) >= 50, `Point 20: Column 11 width is expanded (width: ${col11.width})`);
 
-  // Check row 5 (G660 - Inspection only, no Others calls -> clean blank Column 12)
+  // Check row 5 (G660 - Inspection + Meeting, no Others calls -> concise non-zero summary only, no call boilerplate)
   const r5 = mainSheet.getRow(5);
   assertEqual(r5.getCell(1).value, 2, 'Row 5 S.No is 2');
   assertEqual(r5.getCell(2).value, 'G660', 'Row 5 Job No is G660');
-  assertEqual(r5.getCell(3).value, 'FOI-6601', 'Point 18: Row 5 FOI Number is FOI-6601');
   assertEqual(
-    String(r5.getCell(12).value ?? ''),
-    '',
-    'Point 11: Row 5 G660 (Inspection-only) omits inspection lines and boilerplate from *Others/ Remarks'
+    String(r5.getCell(11).value ?? ''),
+    'Inspn: 16 MH | Mtg: 2 MH | Total: 18 MH',
+    'Point 11: Row 5 G660 shows only non-zero short summary without zero fields or inspection call boilerplate'
   );
 
   // Check row 6 (Leave row)
   const r6 = mainSheet.getRow(6);
   assertEqual(r6.getCell(2).value, 'Leave', 'Point 19: Row 6 is Leave row');
-  assertEqual(r6.getCell(10).value, 8, 'Point 19: Row 6 Meeting (Leave) is 8');
-  assertEqual(r6.getCell(12).value, 'Annual Leave', 'Point 19: Row 6 Remarks is Annual Leave');
+  assertEqual(r6.getCell(9).value, 8, 'Point 19: Row 6 Meeting (Leave) is 8');
+  assertEqual(r6.getCell(11).value, 'Annual Leave', 'Point 19: Row 6 Remarks is Annual Leave');
 
   // Check row 7 (TOTAL row)
   const r7 = mainSheet.getRow(7);
   assertEqual(r7.getCell(2).value, 'TOTAL', 'Point 19: Row 7 is TOTAL row');
-  const sumExpFormula = (r7.getCell(7).value as any)?.formula;
-  assertEqual(sumExpFormula, 'SUM(G4:G6)', 'Point 19: TOTAL row has live formula SUM(G4:G6) summing jobs + Leave');
+  const sumExpFormula = (r7.getCell(6).value as any)?.formula;
+  assertEqual(sumExpFormula, 'SUM(F4:F6)', 'Point 19: TOTAL row has live formula SUM(F4:F6) summing jobs + Leave');
 
   // Check EIL_Audit_Trail sheet
   const auditSheet = verifyWb.getWorksheet('EIL_Audit_Trail');
   assert(auditSheet !== undefined, 'Point 20: EIL_Audit_Trail sheet exists and is appended');
+  const auditHeaderValues: string[] = [];
+  auditSheet!.getRow(10).eachCell((cell) => auditHeaderValues.push(String(cell.value ?? '')));
+  assert(!auditHeaderValues.includes('FOI Number'), 'Audit sheet omits FOI Number column');
 }
 
 function testStorageLifecycle() {
@@ -746,17 +762,569 @@ function testStorageLifecycle() {
   ProjectStorage.resetAllWorkbooks();
 }
 
-testExcel3Generation().then(() => {
-  testStorageLifecycle();
-  console.log(`\n======================================================`);
-  console.log(`Test Execution Finished: ${passed} passed, ${failed} failed.`);
-  console.log(`======================================================\n`);
-  if (failed > 0) {
-    process.exit(1);
-  } else {
-    process.exit(0);
+async function testTimezoneAndStrictSelection() {
+  console.log('\n[5] Timezone Month Auto-Selection, Unchecked Default, Strict Job Exclusion & Uint8Array Engine:');
+
+  // 5a. Timezone rollover boundary: 2026-10-31T20:00:00Z is Nov 1 in Asia/Kolkata (+05:30) and Oct 31 in America/Los_Angeles (-07:00)
+  const boundaryDate = new Date('2026-10-31T20:00:00Z');
+  assertEqual(
+    getCurrentMonthInTimeZone('Asia/Kolkata', boundaryDate),
+    '2026-11',
+    'Timezone: Asia/Kolkata resolves 2026-10-31T20:00:00Z to 2026-11'
+  );
+  assertEqual(
+    getCurrentMonthInTimeZone('America/Los_Angeles', boundaryDate),
+    '2026-10',
+    'Timezone: America/Los_Angeles resolves 2026-10-31T20:00:00Z to 2026-10'
+  );
+
+  // Build 3 independent workbooks with overlapping & unique jobs: B100 (selected), B200 (unselected), B300 (unselected)
+  const wb1 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb1,
+    XLSX.utils.aoa_to_sheet([
+      ['Job No', 'FOI Number', 'PO Number', 'Balance Quantity', 'OCS Date', 'Status'],
+      ['B100', 'FOI-100', 'PO-1', 10, '10-Aug-2026', 'Running'],
+      ['B200', 'FOI-200', 'PO-2', 5, '12-Aug-2026', 'Running'],
+    ]),
+    'Consolidated'
+  );
+  const u8Wb1 = new Uint8Array(XLSX.write(wb1, { type: 'array', bookType: 'xlsx' }));
+
+  const wb2 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb2,
+    XLSX.utils.aoa_to_sheet([
+      ['Call No', 'Job No', 'FOI Number', 'Inspection Attended From', 'Inspection Attended Upto', 'No. of Days', 'QAP Appl.', 'Contractor', 'Supplier', 'Item Description'],
+      [1, 'B100', 'FOI-100', '05-Aug-2026', '06-Aug-2026', 2, '', 'L&T', 'BHEL', 'Pump'],
+      [2, 'B300', 'FOI-300', '07-Aug-2026', '08-Aug-2026', 3, '', 'Toyo', 'Kirloskar', 'Valve'],
+    ]),
+    'Calls'
+  );
+  const u8Wb2 = new Uint8Array(XLSX.write(wb2, { type: 'array', bookType: 'xlsx' }));
+
+  const wb3 = new ExcelJS.Workbook();
+  const ws3 = wb3.addWorksheet('Master');
+  ws3.addRow(['EIL MANHOUR STATEMENT']);
+  ws3.addRow(['Month: Aug-2026']);
+  ws3.addRow([
+    'S.No', 'Job No', 'FOI Number', 'No. of Running orders', 'Orders for FD f/up',
+    'OCS done', 'Exp.', 'Inspn', 'Others', 'Meeting', 'Total', '*Others/ Remarks',
+  ]);
+  ws3.addRow([1, 'B100', 'FOI-100', 0, 0, 0, 0, 0, 0, 0, 0, '']);
+  ws3.addRow([2, 'B200', 'FOI-200', 0, 0, 0, 0, 0, 0, 0, 0, 'Should Not Appear']);
+  ws3.addRow([3, 'B300', 'FOI-300', 0, 0, 0, 0, 0, 0, 0, 0, 'Also Excluded']);
+  ws3.addRow(['', 'TOTAL', '', 0, 0, 0, 0, 0, 0, 0, 0, '']);
+  const u8Wb3 = new Uint8Array(await wb3.xlsx.writeBuffer());
+
+  // 5b. Uint8Array compatibility + default unchecked in ExcelService.reconcileJobs
+  const parsed1 = ExcelService.parseWorkbookBuffer(u8Wb1, 'e1.xlsx', 'excel1');
+  const parsed2 = ExcelService.parseWorkbookBuffer(u8Wb2, 'e2.xlsx', 'excel2');
+  const parsed3 = ExcelService.parseWorkbookBuffer(u8Wb3, 'e3.xlsx', 'excel3');
+  assertEqual(
+    parsed1.validationStatus !== 'ERROR' && parsed2.validationStatus !== 'ERROR' && parsed3.validationStatus !== 'ERROR',
+    true,
+    'Uint8Array: All 3 workbooks parse cleanly'
+  );
+
+  const map1 = ExcelService.generateDefaultMapping('excel1', parsed1.sheets[0]);
+  const map2 = ExcelService.generateDefaultMapping('excel2', parsed2.sheets[0]);
+  const map3 = ExcelService.generateDefaultMapping('excel3', parsed3.sheets[0]);
+
+  const reconDirect = ExcelService.reconcileJobs(
+    u8Wb1,
+    map1,
+    u8Wb2,
+    map2,
+    u8Wb3,
+    map3,
+    '2026-08'
+  );
+  assertEqual(reconDirect.jobs.length, 3, 'Reconcile: Discovers all 3 independent jobs (B100, B200, B300)');
+  assert(
+    reconDirect.jobs.every((j) => j.selected === false),
+    'Step 3 Default: Every reconciled job starts unchecked (selected === false)'
+  );
+
+  // 5c. Strict storage flow: reject empty selection, exclude unselected jobs from analysis, review, and Excel 3 output
+  ProjectStorage.resetAllWorkbooks();
+  ProjectStorage.setEvaluationMonth('2026-08');
+  ProjectStorage.saveUploadedWorkbook('excel1', 'e1.xlsx', Buffer.from(u8Wb1));
+  ProjectStorage.saveUploadedWorkbook('excel2', 'e2.xlsx', Buffer.from(u8Wb2));
+  ProjectStorage.saveUploadedWorkbook('excel3', 'e3.xlsx', Buffer.from(u8Wb3));
+
+  const storageRecon = ProjectStorage.reconcileJobs('2026-08');
+  assertEqual(ProjectStorage.getSessionState().selectedJobs.length, 0, 'Storage: Selected jobs list is empty by default after reconciliation');
+  assert(storageRecon.jobs.every((j) => j.selected === false), 'Storage: Reconciled jobs start unchecked');
+
+  let threwOnEmpty = false;
+  try {
+    ProjectStorage.runRuleAnalysis([]);
+  } catch {
+    threwOnEmpty = true;
   }
-}).catch((err) => {
-  console.error('Unhandled failure:', err);
-  process.exit(1);
-});
+  assert(threwOnEmpty, 'Strict Scope: runRuleAnalysis([]) throws instead of silently evaluating all jobs');
+
+  // Select ONLY B100 (excluding B200 from Excel 1/3 and B300 from Excel 2/3)
+  const calcs = ProjectStorage.runRuleAnalysis(['B100']);
+  assertEqual(Object.keys(calcs).length, 1, 'Strict Scope: Rule analysis evaluates ONLY selected job B100');
+  assertEqual(Object.keys(calcs)[0], 'B100', 'Strict Scope: Analyzed job is B100');
+  assertEqual(Object.keys(ProjectStorage.getReviewItems()).join(','), 'B100', 'Strict Scope: Review items contain ONLY B100');
+
+  ProjectStorage.approveAllReviews();
+  await ProjectStorage.generateOutput();
+  const outBuf = ProjectStorage.getOutputBuffer();
+  assert(outBuf !== null && outBuf.length > 0, 'Strict Excel 3: Output buffer generated');
+  const outWb = new ExcelJS.Workbook();
+  await outWb.xlsx.load(outBuf! as any);
+  const outMain = outWb.worksheets[0];
+  const outputJobNos: string[] = [];
+  outMain.eachRow((row, rowNumber) => {
+    if (rowNumber >= 4) {
+      const val = String(row.getCell(2).value ?? '').trim();
+      if (val) outputJobNos.push(val);
+    }
+  });
+  assert(outputJobNos.includes('B100'), 'Strict Excel 3: Selected job B100 is present in output sheet');
+  assert(!outputJobNos.includes('B200'), 'Strict Excel 3: Unselected job B200 is completely excluded from output sheet');
+  assert(!outputJobNos.includes('B300'), 'Strict Excel 3: Unselected job B300 is completely excluded from output sheet');
+
+  const outAudit = outWb.getWorksheet('EIL_Audit_Trail');
+  const auditJobNos: string[] = [];
+  let auditFullText = '';
+  outAudit?.eachRow((row) => {
+    const col1 = String(row.getCell(1).value ?? '').trim();
+    const col2 = String(row.getCell(2).value ?? '').trim();
+    if (/^\d+$/.test(col1) && col2) {
+      auditJobNos.push(col2);
+    }
+    row.eachCell((cell) => {
+      auditFullText += ` ${String(cell.value ?? '')}`;
+    });
+  });
+  assertEqual(auditJobNos.join(','), 'B100', 'Strict Excel 3: EIL_Audit_Trail table contains ONLY selected job B100');
+  assert(!auditFullText.includes('B200') && !auditFullText.includes('B300'), 'Strict Excel 3: EIL_Audit_Trail has zero references to unselected B200/B300');
+
+  // Clean up test data
+  ProjectStorage.resetAllWorkbooks();
+}
+
+async function testOptionalExcel3AndFullExcel2Discovery() {
+  console.log('\n[6] Optional Excel 3, Excel 2-Only Discovery & Direct 3-Step Export:');
+
+  const wb1 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb1,
+    XLSX.utils.aoa_to_sheet([
+      ['Job No', 'FOI Number', 'Balance Quantity', 'OCS Date'],
+      ['C101', 'FOI-C1', 5, '10-Aug-2026'],
+    ]),
+    'Consolidated'
+  );
+  const buf1 = XLSX.write(wb1, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+  const wb2 = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wb2,
+    XLSX.utils.aoa_to_sheet([
+      ['Call No', 'Job No', 'FOI Number', 'Inspection Attended From', 'Inspection Attended Upto', 'No. of Days', 'QAP Appl.', 'Contractor', 'Supplier', 'Item Description'],
+      [1, 'C202', 'FOI-C2', '05-Aug-2026', '06-Aug-2026', 2, '', 'L&T', 'BHEL', 'Pump'],
+      [2, 'C303', 'FOI-C3', '10-Jan-2025', '11-Jan-2025', 2, '', 'Toyo', 'Kirloskar', 'Valve'],
+    ]),
+    'Calls'
+  );
+  const buf2 = XLSX.write(wb2, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+  // 6a. Upload ONLY Excel 1 + Excel 2 (no Excel 3)
+  ProjectStorage.resetAllWorkbooks();
+  ProjectStorage.setEvaluationMonth('2026-08');
+  ProjectStorage.saveUploadedWorkbook('excel1', 'consolidated.xlsx', buf1);
+  ProjectStorage.saveUploadedWorkbook('excel2', 'calls.xlsx', buf2);
+
+  const reconNoE3 = ProjectStorage.reconcileJobs('2026-08');
+  const jobList = reconNoE3.jobs.map((j) => j.jobNumber);
+  assert(jobList.includes('C101'), 'No Excel 3: Discovers Excel 1 job C101');
+  assert(jobList.includes('C202'), 'No Excel 3: Discovers Excel 2 active-month job C202');
+  assert(jobList.includes('C303'), 'No Excel 3: Discovers Excel 2 out-of-month job C303');
+
+  // Analyze all 3 selected jobs without Excel 3
+  const calcs = ProjectStorage.runRuleAnalysis(['C101', 'C202', 'C303']);
+  assertEqual(calcs['C101']?.expediting, 2, 'No Excel 3: C101 expediting = 2 MH');
+  assertEqual(calcs['C202']?.inspection, 16, 'No Excel 3: C202 inspection = 16 MH (2 days x 8)');
+  assertEqual(calcs['C303']?.inspection, 0, 'No Excel 3: C303 historical call computes 0 MH in 2026-08');
+  assertEqual(calcs['C303']?.total, 0, 'No Excel 3: C303 total = 0 MH in 2026-08');
+
+  // Verify review items default to APPROVED (direct 1-click download without separate Approve step)
+  const revs = ProjectStorage.getReviewItems();
+  assertEqual(revs['C202']?.approvalStatus, 'APPROVED', 'Direct 3-Step: Review items default to APPROVED');
+
+  // Generate output workbook WITHOUT Excel 3
+  await ProjectStorage.generateOutput();
+  const outBuf = ProjectStorage.getOutputBuffer();
+  assert(outBuf !== null && outBuf.length > 0, 'No Excel 3: Standalone output workbook generated');
+
+  const outWb = new ExcelJS.Workbook();
+  await outWb.xlsx.load(outBuf! as any);
+  const outJobs: string[] = [];
+  outWb.worksheets[0].eachRow((row, rowNumber) => {
+    if (rowNumber >= 4) {
+      const v = String(row.getCell(2).value ?? '').trim();
+      if (v && v !== 'Leave' && v !== 'TOTAL') outJobs.push(v);
+    }
+  });
+  assertEqual(outJobs.join(','), 'C101,C202,C303', 'No Excel 3: Standalone output contains all 3 selected jobs');
+
+  // 6b. Excel 2 ONLY (neither Excel 1 nor Excel 3 uploaded)
+  ProjectStorage.resetAllWorkbooks();
+  ProjectStorage.setEvaluationMonth('2026-08');
+  ProjectStorage.saveUploadedWorkbook('excel2', 'calls_only.xlsx', buf2);
+  const reconE2Only = ProjectStorage.reconcileJobs('2026-08');
+  assertEqual(reconE2Only.jobs.map((j) => j.jobNumber).join(','), 'C202,C303', 'Excel 2 Only: Discovers C202 and C303');
+  const calcsE2 = ProjectStorage.runRuleAnalysis(['C202']);
+  assertEqual(calcsE2['C202']?.inspection, 16, 'Excel 2 Only: Calculates C202 inspection = 16 MH');
+  await ProjectStorage.generateOutput();
+  assert((ProjectStorage.getOutputBuffer()?.length ?? 0) > 0, 'Excel 2 Only: Standalone Excel export succeeds');
+
+  // Clean up test data
+  ProjectStorage.resetAllWorkbooks();
+}
+
+async function testExcel2DataFetchingAccuracy() {
+  console.log('\n[7] Excel 2 Data Fetching Accuracy (US Date Serials, Auto-Mapping, Days, Placeholders & Month Detection):');
+
+  // 7a. Excel native date cells with US short date format (m/d/yy) for days 1..12 (e.g., Nov 5, 2026 -> "11/5/26")
+  // Previously raw:false emitted "11/5/26" which was misread as May 11, 2026 (0 MH)!
+  const wbDates = new ExcelJS.Workbook();
+  const wsDates = wbDates.addWorksheet('CallLogs');
+  wsDates.addRow([
+    'Job Name',
+    'Call Notice Days',
+    'Scheduled From Date',
+    'Scheduled To Date',
+    'QAP rev. request',
+    'Job No',
+    'Inspection\nAttended\n(From)',
+    'Inspection\nAttended\n(Upto)',
+    'Total No. of Days',
+    'QAP Approval Date',
+    'Review dates',
+    'Contractor',
+    'Supplier',
+    'Item',
+  ]);
+
+  // Row 2: True Excel Date cells formatted as US m/d/yy for Nov 5 - Nov 6, 2026 with "2 days" string
+  const r2 = wsDates.addRow([
+    'Refinery Project',
+    5,
+    new Date(Date.UTC(2026, 10, 1)),
+    new Date(Date.UTC(2026, 10, 2)),
+    new Date(Date.UTC(2026, 9, 28)),
+    'D401',
+    new Date(Date.UTC(2026, 10, 5)),
+    new Date(Date.UTC(2026, 10, 6)),
+    '2 days',
+    '',
+    '',
+    'L&T',
+    'BHEL',
+    'Compressor',
+  ]);
+  r2.getCell(7).numFmt = 'm/d/yy';
+  r2.getCell(8).numFmt = 'm/d/yy';
+
+  // Row 3: Blank No. of Days with valid in-month Excel Date cells (Nov 8 -> Nov 10 = 3 inclusive days -> 24 MH)
+  const r3 = wsDates.addRow([
+    'Refinery Project',
+    3,
+    '',
+    '',
+    '',
+    'D402',
+    new Date(Date.UTC(2026, 10, 8)),
+    new Date(Date.UTC(2026, 10, 10)),
+    '',
+    '',
+    '',
+    'Toyo',
+    'Sulzer',
+    'Pump',
+  ]);
+  r3.getCell(7).numFmt = 'm/d/yy';
+  r3.getCell(8).numFmt = 'm/d/yy';
+
+  // Row 4: Non-date placeholder "Pending" in Inspection Attended From + annotated QAP Approval Date ("Approved 14-Nov-26")
+  wsDates.addRow([
+    'Refinery Project',
+    2,
+    '',
+    '',
+    '',
+    'D403',
+    'Pending',
+    '-',
+    '1.5 days',
+    'Approved 14-Nov-26',
+    '',
+    'Saipem',
+    'Micon',
+    'Valves',
+  ]);
+
+  // Row 5: Non-date placeholder "Cancelled" in Inspection Attended From + valid Review dates in Nov 2026
+  wsDates.addRow([
+    'Refinery Project',
+    1,
+    '',
+    '',
+    '',
+    'D404',
+    'Cancelled',
+    '',
+    '0.5 day',
+    'NA',
+    '18-Nov-26',
+    'Petrofac',
+    'Rotork',
+    'Actuator',
+  ]);
+
+  // Row 6: Unparseable/missing days without inspection dates -> 0 MH, but MUST remain visible in sourceCallsExcel2
+  wsDates.addRow([
+    'Refinery Project',
+    0,
+    '',
+    '',
+    '',
+    'D405',
+    '',
+    '',
+    'TBD',
+    '20-Nov-26',
+    '',
+    'Fluor',
+    'Siemens',
+    'Motor',
+  ]);
+
+  const bufDates = Buffer.from(await wbDates.xlsx.writeBuffer());
+  const parsedDates = ExcelService.parseWorkbookBuffer(bufDates, 'real_calls.xlsx', 'excel2');
+  const mapDates = ExcelService.generateDefaultMapping('excel2', parsedDates.sheets[0]);
+
+  const getMapped = (cf: string) => mapDates.fields.find((f) => f.canonicalField === cf)?.mappedHeader;
+  assertEqual(getMapped('job_number'), 'Job No', 'Auto-Map: Prefers "Job No" over earlier "Job Name"');
+  assertEqual(getMapped('inspection_from'), 'Inspection Attended (From)', 'Auto-Map: Prefers "Inspection Attended (From)" over earlier "Scheduled From Date"');
+  assertEqual(getMapped('inspection_upto'), 'Inspection Attended (Upto)', 'Auto-Map: Prefers "Inspection Attended (Upto)" over earlier "Scheduled To Date"');
+  assertEqual(getMapped('number_of_days'), 'Total No. of Days', 'Auto-Map: Prefers "Total No. of Days" over earlier "Call Notice Days"');
+  assertEqual(getMapped('qap_approval'), 'QAP Approval Date', 'Auto-Map: Prefers "QAP Approval Date" over earlier "QAP rev. request"');
+  assertEqual(getMapped('review_dates'), 'Review dates', 'Auto-Map: Maps "Review dates" cleanly');
+
+  const extracted = ExcelService.extractSheetRows(bufDates, 'CallLogs');
+  const emptyM1: any = { workbookType: 'excel1', selectedSheet: '', fields: [], isValid: true, validationErrors: [], validationWarnings: [] };
+  const emptyM3: any = { workbookType: 'excel3', selectedSheet: '', fields: [], isValid: true, validationErrors: [], validationWarnings: [] };
+
+  // Verify D401: US-formatted Excel date 2026-11-05..06 + "2 days" -> 16 MH (NOT flipped to May!)
+  const calc401 = ExcelService.analyzeJob('D401', '2026-11', [], emptyM1, extracted.rows, mapDates, [], emptyM3, 0);
+  assertEqual(calc401.inspection, 16, 'Excel Date Serial (m/d/yy) + "2 days": D401 Inspection = 16 MH in 2026-11');
+  assertEqual(calc401.sourceCallsExcel2?.[0]?.inspectionFrom, '2026-11-05', 'Excel Date Serial: Stored unambiguously as 2026-11-05');
+
+  // Verify D402: Blank No. of Days on in-month Nov 8 -> Nov 10 -> derives 3 days -> 24 MH
+  const calc402 = ExcelService.analyzeJob('D402', '2026-11', [], emptyM1, extracted.rows, mapDates, [], emptyM3, 0);
+  assertEqual(calc402.inspection, 24, 'Blank No. of Days derivation: D402 (Nov 8-10) = 3 derived days × 8 = 24 MH');
+
+  // Verify D403: "Pending" in Inspection From does NOT block annotated QAP date "Approved 14-Nov-26"
+  const calc403 = ExcelService.analyzeJob('D403', '2026-11', [], emptyM1, extracted.rows, mapDates, [], emptyM3, 0);
+  assertEqual(calc403.others, 1.5, 'Non-date placeholder safety: D403 QAP "Approved 14-Nov-26" with "1.5 days" = 1.5 MH Others');
+  assertEqual(calc403.inspection, 0, 'Non-date placeholder safety: D403 Inspection = 0 MH');
+
+  // Verify D404: "Cancelled" in Inspection From does NOT block Review dates "18-Nov-26"
+  const calc404 = ExcelService.analyzeJob('D404', '2026-11', [], emptyM1, extracted.rows, mapDates, [], emptyM3, 0);
+  assertEqual(calc404.others, 0.5, 'Non-date placeholder safety: D404 Review "18-Nov-26" with "0.5 day" = 0.5 MH Others');
+
+  // Verify D405: Invalid/missing days row is preserved in sourceCallsExcel2 for audit visibility
+  const calc405 = ExcelService.analyzeJob('D405', '2026-11', [], emptyM1, extracted.rows, mapDates, [], emptyM3, 0);
+  assertEqual(calc405.sourceCallsExcel2?.length, 1, 'Row visibility: D405 with non-numeric Days ("TBD") is preserved in sourceCallsExcel2');
+  assertEqual(calc405.total, 0, 'Row visibility: D405 contributes 0 MH');
+
+  // 7b. Month-mismatch detection: Evaluate Nov 2026 calls against wrong month (2026-12) -> suggests 2026-11
+  const reconWrongMonth = ExcelService.reconcileJobs(null, null, bufDates, mapDates, null, null, '2026-12');
+  assertEqual(reconWrongMonth.suggestedEvaluationMonth, '2026-11', 'Month Diagnostics: Suggests 2026-11 when Excel 2 calls are in Nov 2026 and active month is Dec 2026');
+  assert((reconWrongMonth.detectedExcel2Months?.['2026-11'] || 0) >= 4, 'Month Diagnostics: Detects 4+ call rows in 2026-11');
+
+  const reconRightMonth = ExcelService.reconcileJobs(null, null, bufDates, mapDates, null, null, '2026-11');
+  assertEqual(reconRightMonth.suggestedEvaluationMonth, null, 'Month Diagnostics: No mismatch warning when active month matches Excel 2 calls');
+
+  // 7c. Duplicate column headers are cleanly deduplicated without overwriting
+  const wbDup = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    wbDup,
+    XLSX.utils.aoa_to_sheet([
+      ['Job No', 'From', 'Upto', 'From', 'Upto', 'No. of Days'],
+      ['D501', '2026-09-01', '2026-09-02', '2026-11-03', '2026-11-04', 2],
+    ]),
+    'DupHeaders'
+  );
+  const bufDup = XLSX.write(wbDup, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  const dupData = ExcelService.extractSheetRows(bufDup, 'DupHeaders');
+  assert(dupData.headers.includes('From') && dupData.headers.includes('From (2)'), 'Duplicate Headers: Distinct columns "From" and "From (2)" preserved');
+  assertEqual(dupData.rows[0]?.['From'], '2026-09-01', 'Duplicate Headers: First "From" column value preserved');
+  assertEqual(dupData.rows[0]?.['From (2)'], '2026-11-03', 'Duplicate Headers: Second "From (2)" column value preserved');
+
+  // Clean up
+  ProjectStorage.resetAllWorkbooks();
+}
+
+async function testFormulaAuditHardening() {
+  console.log('\n[8] Formula Audit Hardening & Short-Form *Others/ Remarks Verification:');
+
+  const emptyM1: any = {
+    workbookType: 'excel1',
+    selectedSheet: 'Sheet1',
+    fields: [
+      { canonicalField: 'job_number', mappedHeader: 'Job No', required: true },
+      { canonicalField: 'balance_qty', mappedHeader: 'Balance Quantity', required: true },
+      { canonicalField: 'ocs_date', mappedHeader: 'OCS Date', required: true },
+      { canonicalField: 'head_rpo_to_job_monitor', mappedHeader: 'Head RPO to Job Monitor', required: false },
+    ],
+    isValid: true,
+    validationErrors: [],
+    validationWarnings: [],
+  };
+  const emptyM2: any = {
+    workbookType: 'excel2',
+    selectedSheet: 'Calls',
+    fields: [
+      { canonicalField: 'job_number', mappedHeader: 'Job No', required: true },
+      { canonicalField: 'contractor', mappedHeader: 'Contractor', required: false },
+      { canonicalField: 'supplier', mappedHeader: 'Vendor', required: false },
+      { canonicalField: 'item', mappedHeader: 'Item', required: false },
+      { canonicalField: 'inspection_from', mappedHeader: 'Inspection From', required: false },
+      { canonicalField: 'inspection_upto', mappedHeader: 'Inspection To', required: false },
+      { canonicalField: 'qap_approval', mappedHeader: 'QAP appl.', required: false },
+      { canonicalField: 'review_dates', mappedHeader: 'Review dates', required: false },
+      { canonicalField: 'number_of_days', mappedHeader: 'No. of Days', required: false },
+    ],
+    isValid: true,
+    validationErrors: [],
+    validationWarnings: [],
+  };
+  const emptyM3: any = {
+    workbookType: 'excel3',
+    selectedSheet: 'Summary',
+    fields: [
+      { canonicalField: 'job_number', mappedHeader: 'Job No', required: true },
+      { canonicalField: 'meeting', mappedHeader: 'Meeting', required: false },
+      { canonicalField: 'remarks', mappedHeader: 'Remarks', required: false },
+    ],
+    isValid: true,
+    validationErrors: [],
+    validationWarnings: [],
+  };
+
+  // 8a. Excel 1: Placeholder Head RPO ('-', 'N/A') -> FD f/up; annotated OCS Date ('OCS 14-Nov-26') -> OCS Done
+  const rows1 = [
+    { 'Job No': 'A101', 'Balance Quantity': 0, 'OCS Date': '-', 'Head RPO to Job Monitor': '-' },
+    { 'Job No': 'A101', 'Balance Quantity': 0, 'OCS Date': 'N/A', 'Head RPO to Job Monitor': 'N/A' },
+    { 'Job No': 'A101', 'Balance Quantity': 2, 'OCS Date': '', 'Head RPO to Job Monitor': '' },
+    { 'Job No': 'A102', 'Balance Quantity': 0, 'OCS Date': 'OCS 14-Nov-26', 'Head RPO to Job Monitor': '' },
+    { 'Job No': 'A102', 'Balance Quantity': 0, 'OCS Date': '2026-11-20', 'Head RPO to Job Monitor': '' },
+  ];
+
+  const calcA101 = ExcelService.analyzeJob('A101', '2026-11', rows1, emptyM1, [], emptyM2, [], emptyM3, 0);
+  assertEqual(calcA101.runningOrders, 1, 'Audit Fix 1: A101 Running Orders = 1');
+  assertEqual(calcA101.fd, 2, 'Audit Fix 1: Placeholder Head RPO ("-", "N/A") treated as blank -> FD = 2');
+  assertEqual(calcA101.ocsDone, 0, 'Audit Fix 1: Placeholder OCS Date ("-", "N/A") -> OCS Done = 0');
+  assertEqual(calcA101.expediting, 2, 'Audit Fix 1: A101 Expediting = 2 × (1 + 0) = 2 MH');
+
+  const calcA102 = ExcelService.analyzeJob('A102', '2026-11', rows1, emptyM1, [], emptyM2, [], emptyM3, 0);
+  assertEqual(calcA102.ocsDone, 2, 'Audit Fix 2: Annotated "OCS 14-Nov-26" and "2026-11-20" both counted in 2026-11 -> OCS = 2');
+  assertEqual(calcA102.expediting, 4, 'Audit Fix 2: A102 Expediting = 2 × (0 + 2) = 4 MH');
+
+  // 8b. Excel 2: Explicit out-of-month QAP date must NOT fall through to Call Date in target month
+  const rows2 = [
+    {
+      'Job No': 'A201',
+      Contractor: 'EPC One',
+      Vendor: 'Supplier One',
+      Item: 'Valve',
+      'Inspection From': '',
+      'Inspection To': '',
+      'QAP appl.': '15-Oct-26', // Explicit out-of-month date
+      'QAP Approval Date': '',
+      'Review dates': '',
+      'Call Date': '02-Nov-26', // In-month Call Date must NOT override explicit Oct QAP date
+      'No. of Days': 1,
+    },
+    {
+      'Job No': 'A202',
+      Contractor: 'EPC Two',
+      Vendor: 'Supplier Two',
+      Item: 'Pump',
+      'Inspection From': '',
+      'Inspection To': '',
+      'QAP appl.': 'Yes', // Non-date indicator -> allowed to check QAP Approval Date
+      'QAP Approval Date': '10-Nov-26',
+      'Review dates': '',
+      'Call Date': '02-Nov-26',
+      'No. of Days': 1,
+    },
+  ];
+
+  const calcA201 = ExcelService.analyzeJob('A201', '2026-11', [], emptyM1, rows2, emptyM2, [], emptyM3, 0);
+  assertEqual(calcA201.others, 0, 'Audit Fix 3: Explicit Oct QAP date does NOT fall through to Nov Call Date (Others = 0)');
+
+  const calcA202 = ExcelService.analyzeJob('A202', '2026-11', [], emptyM1, rows2, emptyM2, [], emptyM3, 0);
+  assertEqual(calcA202.others, 1, 'Audit Fix 3: Non-date QAP "Yes" with Nov QAP Approval Date is included (Others = 1)');
+
+  // 8c. Excel Output *Others/ Remarks: populated job, OCS-date job, and all-zero empty job
+  const calcZero = ExcelService.analyzeJob('A999', '2026-11', [], emptyM1, [], emptyM2, [], emptyM3, 0);
+  const reviewsMap: Record<string, any> = {
+    A101: { ...calcA101, approvalStatus: 'APPROVED' },
+    A102: { ...calcA102, approvalStatus: 'APPROVED' },
+    A999: { ...calcZero, approvalStatus: 'APPROVED' },
+  };
+
+  const outRes = await ExcelService.generateOutputWorkbook(null, null, reviewsMap, '2026-11');
+  const wbVerify = new ExcelJS.Workbook();
+  await wbVerify.xlsx.load(Buffer.from(outRes.buffer) as any);
+  const ws = wbVerify.worksheets[0];
+
+  assertEqual(
+    String(ws.getRow(4).getCell(11).value ?? ''),
+    'RO: 1 | FD: 2 | Exp: 2 MH | Total: 2 MH',
+    'Remarks Summary: A101 outputs exact non-zero RO, FD, Exp, Total without empty fields'
+  );
+  assertEqual(
+    String(ws.getRow(5).getCell(11).value ?? ''),
+    'OCS: 2 (2026-11-14, 2026-11-20) | Exp: 4 MH | Total: 4 MH',
+    'Remarks Summary: A102 includes eligible OCS dates in normalized short form'
+  );
+  assertEqual(
+    String(ws.getRow(6).getCell(11).value ?? ''),
+    '',
+    'Remarks Summary: All-zero job A999 leaves *Others/ Remarks completely blank'
+  );
+}
+
+testExcel3Generation()
+  .then(() => {
+    testStorageLifecycle();
+    return testTimezoneAndStrictSelection();
+  })
+  .then(() => testOptionalExcel3AndFullExcel2Discovery())
+  .then(() => testExcel2DataFetchingAccuracy())
+  .then(() => testFormulaAuditHardening())
+  .then(() => {
+    console.log(`\n======================================================`);
+    console.log(`Test Execution Finished: ${passed} passed, ${failed} failed.`);
+    console.log(`======================================================\n`);
+    if (failed > 0) {
+      process.exit(1);
+    } else {
+      process.exit(0);
+    }
+  })
+  .catch((err) => {
+    console.error('Unhandled failure:', err);
+    process.exit(1);
+  });

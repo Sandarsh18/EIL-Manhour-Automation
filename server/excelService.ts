@@ -1,7 +1,5 @@
 import * as XLSX from 'xlsx';
 import ExcelJS from 'exceljs';
-import path from 'path';
-import fs from 'fs';
 import {
   WorkbookMetadata,
   WorkbookType,
@@ -24,6 +22,36 @@ import {
 } from './types.ts';
 import { EilDateParser } from './dateParser.ts';
 
+export type BinaryInput = Uint8Array | ArrayBuffer;
+
+function toUint8Array(input: BinaryInput): Uint8Array {
+  if (input instanceof Uint8Array) return input;
+  return new Uint8Array(input);
+}
+
+function toArrayBuffer(input: BinaryInput): ArrayBuffer {
+  if (input instanceof ArrayBuffer) return input;
+  const copy = new Uint8Array(input.byteLength);
+  copy.set(input);
+  return copy.buffer;
+}
+
+function getDefaultEvaluationMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function createExcelWorkbook(): ExcelJS.Workbook {
+  const ctor =
+    (ExcelJS as any)?.Workbook ||
+    (ExcelJS as any)?.default?.Workbook ||
+    (globalThis as any)?.ExcelJS?.Workbook;
+  if (!ctor) {
+    throw new Error('ExcelJS Workbook constructor is unavailable in this runtime.');
+  }
+  return new ctor();
+}
+
 /**
  * Standard Canonical Field Definitions for EIL Audit Workbooks
  */
@@ -41,7 +69,7 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       canonicalField: 's_no',
       label: 'S.No',
       description: 'Serial Number',
-      required: true,
+      required: false,
       keywords: ['s.no', 's.no.', 'sno', 'sl.no', 'sl no', 'sr no', 's no', 'serial no', 's. no'],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 1)',
@@ -86,7 +114,7 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       canonicalField: 'head_rpo_to_job_monitor',
       label: 'Head RPO to Job Monitor',
       description: 'Head RPO to Job Monitor submission date/status (blank indicates FD follow-up strictly when Balance=0 and OCS Date is empty)',
-      required: true,
+      required: false,
       keywords: ['head rpo to job monitor', 'head rpo', 'rpo to job monitor', 'ie to head rpo', 'head rpo date', 'rpo date'],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 1)',
@@ -97,7 +125,7 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       canonicalField: 's_no',
       label: 'S.No',
       description: 'Serial Number',
-      required: true,
+      required: false,
       keywords: ['s.no', 's.no.', 'sno', 'sl.no', 'sl no', 'sr no', 's no', 'serial no', 's. no'],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 2)',
@@ -125,7 +153,31 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       label: 'Inspection Date Attended From',
       description: 'Start date of inspection call attendance',
       required: true,
-      keywords: ['inspection attended from', 'inspection attended (from)', 'inspection from', 'attended from', 'insp from', 'from date', 'start date'],
+      keywords: [
+        'inspection date attended from',
+        'inspection date attended (from)',
+        'inspection attended from',
+        'inspection attended (from)',
+        'inspection attended date from',
+        'inspection attended date (from)',
+        'attended date from',
+        'attended date (from)',
+        'date attended from',
+        'actual inspection from',
+        'actual from date',
+        'insp. attended from',
+        'insp attended from',
+        'attended from',
+        'inspection from',
+        'insp from',
+        'inspection date from',
+        'inspection date (from)',
+        'date of inspection from',
+        'from date',
+        'date from',
+        'start date',
+        'from',
+      ],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 2)',
     },
@@ -134,7 +186,39 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       label: 'Inspection Date Attended Upto',
       description: 'End date of inspection call attendance',
       required: true,
-      keywords: ['inspection attended upto', 'inspection attended (upto)', 'inspection upto', 'attended upto', 'insp upto', 'to date', 'end date', 'upto date'],
+      keywords: [
+        'inspection date attended upto',
+        'inspection date attended (upto)',
+        'inspection attended upto',
+        'inspection attended (upto)',
+        'inspection attended(upto)',
+        'inspection attended date upto',
+        'inspection attended date (upto)',
+        'inspection attended to',
+        'attended date upto',
+        'attended date (upto)',
+        'date attended upto',
+        'actual inspection upto',
+        'actual upto date',
+        'insp. attended upto',
+        'insp attended upto',
+        'attended upto',
+        'attended to',
+        'inspection upto',
+        'insp upto',
+        'inspection date upto',
+        'inspection date (upto)',
+        'inspection date(upto)',
+        'inspection date to',
+        'date of inspection upto',
+        'upto date',
+        'date upto',
+        'to date',
+        'date to',
+        'end date',
+        'upto',
+        'to',
+      ],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 2)',
     },
@@ -142,8 +226,21 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       canonicalField: 'qap_approval',
       label: 'QAP Approval',
       description: 'QAP approval data (determines Others manhours)',
-      required: true,
-      keywords: ['qap approval', 'qap approval status', 'qap appl.', 'qap appl', 'qap applicable', 'qap', 'quality plan'],
+      required: false,
+      keywords: [
+        'qap approval date',
+        'qap approved date',
+        'qap approval',
+        'qap approval status',
+        'qap appl.',
+        'qap appl',
+        'qap appr.',
+        'qap appr',
+        'qap date',
+        'qap applicable',
+        'qap',
+        'quality plan',
+      ],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 2)',
     },
@@ -152,7 +249,21 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       label: 'No. of Days',
       description: 'Authoritative days spent (shared by Inspection and QAP/Others)',
       required: true,
-      keywords: ['no. of days', 'no of days', 'number of days', 'working days', 'days', 'mandays', 'duration'],
+      keywords: [
+        'no. of days',
+        'no of days',
+        'number of days',
+        'total no. of days',
+        'total no of days',
+        'total days',
+        'attended days',
+        'inspection days',
+        'working days',
+        'man days',
+        'mandays',
+        'days',
+        'duration',
+      ],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 2)',
     },
@@ -161,7 +272,19 @@ export const CANONICAL_FIELDS: Record<WorkbookType, Array<{
       label: 'Review dates',
       description: 'Review dates (determines Others manhours when inspection and QAP dates are absent)',
       required: false,
-      keywords: ['review dates', 'review date', 'review date(s)', 'review_dates', 'review dt', 'rev dates', 'rev date'],
+      keywords: [
+        'review dates',
+        'review date',
+        'review date(s)',
+        'review_dates',
+        'qap review dates',
+        'qap review date',
+        'doc review date',
+        'document review date',
+        'review dt',
+        'rev dates',
+        'rev date',
+      ],
       fieldCategory: 'SOURCE_INPUT',
       calculationSource: 'SOURCE INPUT (EXCEL 2)',
     },
@@ -306,6 +429,227 @@ export function isValidJobNumber(val: any): boolean {
 export function normalizeJobNumber(val: any): string {
   if (!isValidJobNumber(val)) return '';
   return String(val).trim().toUpperCase().replace(/\s*-\s*/g, '-');
+}
+
+/**
+ * Parses numeric values cleanly from raw numbers, comma-formatted strings ("1,250"),
+ * or unit-annotated day strings ("2 days", "0.5 day", "1.5 d").
+ */
+export function parseNumericValue(val: any): number {
+  if (val === undefined || val === null) return NaN;
+  if (typeof val === 'number') return isNaN(val) ? NaN : val;
+  const trimmed = String(val).trim();
+  if (!trimmed) return NaN;
+  const cleaned = trimmed.replace(/,/g, '');
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+    return Number(cleaned);
+  }
+  const unitMatch = cleaned.match(/^([+-]?\d+(?:\.\d+)?)\s*(?:days?|d|hrs?|hours?|h|nos?\.?|ea|sets?)$/i);
+  if (unitMatch) {
+    return Number(unitMatch[1]);
+  }
+  return NaN;
+}
+
+/**
+ * Identifies blank values and common non-date placeholders in Excel 2 date columns.
+ */
+function isBlankOrPlaceholder(val: any): boolean {
+  if (val === undefined || val === null) return true;
+  if (val instanceof Date) return isNaN(val.getTime());
+  const s = String(val).trim().toLowerCase();
+  return (
+    s === '' ||
+    s === '-' ||
+    s === '--' ||
+    s === '---' ||
+    s === '0' ||
+    s === 'no' ||
+    s === 'false' ||
+    s === 'nil' ||
+    s === 'na' ||
+    s === 'n/a' ||
+    s === 'none' ||
+    s === 'not applicable' ||
+    s === 'not attended' ||
+    s === 'pending' ||
+    s === 'wip' ||
+    s === 'tbd' ||
+    s === 'tbc' ||
+    s === 'cancelled' ||
+    s === 'canceled' ||
+    s === 'hold' ||
+    s === 'on hold' ||
+    s === 'open' ||
+    s === 'awaiting'
+  );
+}
+
+/**
+ * Detects whether an Excel number format string represents a date (independent of SheetJS SSF export quirks).
+ */
+function isExcelDateFormat(fmt: string): boolean {
+  if (!fmt) return false;
+  const trimmed = fmt.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'general' || trimmed === '@') return false;
+  // Use first section before ';' (positive format), remove quoted strings, bracketed tags, and escaped chars
+  const section = trimmed
+    .split(';')[0]
+    .replace(/"[^"]*"/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\\./g, '')
+    .replace(/_./g, '')
+    .toLowerCase();
+  // Pure numeric formats have no date tokens
+  if (!/[ydm]/.test(section)) return false;
+  // Require year, day, or month-name token (e.g. m/d/yy, dd-mmm-yy, yyyy-mm-dd, dd/mm/yyyy)
+  if (/[yd]/.test(section) || /mmm/.test(section)) return true;
+  return false;
+}
+
+/**
+ * Converts a single SheetJS cell into an unambiguous typed value:
+ * - Genuine Excel date cells (date number format or Date type) -> exact ISO YYYY-MM-DD (zero US M/D/YY flipping)
+ * - Numeric cells -> exact JS number (zero comma-formatted NaN)
+ * - Strings / text dates -> trimmed string preserved for EilDateParser
+ */
+function extractTypedCellValue(cell: XLSX.CellObject | undefined): any {
+  if (!cell || cell.v === undefined || cell.v === null) return '';
+
+  if (cell.t === 'd' || cell.v instanceof Date) {
+    const parsed = EilDateParser.parse(cell.v);
+    return parsed.isValid && parsed.formattedDate ? parsed.formattedDate : String(cell.w ?? cell.v).trim();
+  }
+
+  if (cell.t === 'n' && typeof cell.v === 'number') {
+    const fmt = cell.z ? String(cell.z) : '';
+    const isDateFmt = isExcelDateFormat(fmt);
+    if (isDateFmt && cell.v >= 1 && cell.v <= 2958465) {
+      const parsedDate = EilDateParser.fromExcelSerial(cell.v);
+      if (parsedDate && !isNaN(parsedDate.getTime())) {
+        const pad = (n: number) => String(n).padStart(2, '0');
+        return `${parsedDate.getUTCFullYear()}-${pad(parsedDate.getUTCMonth() + 1)}-${pad(parsedDate.getUTCDate())}`;
+      }
+    }
+    return cell.v;
+  }
+
+  if (cell.t === 'b') {
+    return cell.v;
+  }
+
+  if (cell.t === 'e') {
+    return '';
+  }
+
+  return String(cell.v).trim();
+}
+
+/**
+ * Reads a SheetJS worksheet into normalized, deduplicated headers and typed data rows
+ * with accurate 1-based Excel row numbers.
+ */
+function readSheetMatrix(worksheet: XLSX.WorkSheet): {
+  headers: string[];
+  rows: Record<string, any>[];
+} {
+  ensureAccurateSheetRef(worksheet);
+  const ref = worksheet['!ref'];
+  if (!ref) return { headers: [], rows: [] };
+
+  const range = XLSX.utils.decode_range(ref);
+  const nonEmptyRows: Array<{ excelRowNum: number; values: any[] }> = [];
+  let maxCols = 0;
+
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    const rowVals: any[] = [];
+    let hasContent = false;
+    let lastNonEmptyCol = -1;
+
+    for (let c = range.s.c; c <= range.e.c; c++) {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = worksheet[addr] as XLSX.CellObject | undefined;
+      const val = extractTypedCellValue(cell);
+      const colIdx = c - range.s.c;
+      rowVals[colIdx] = val;
+      if (val !== '' && val !== undefined && val !== null) {
+        hasContent = true;
+        lastNonEmptyCol = colIdx;
+      }
+    }
+
+    if (hasContent) {
+      if (lastNonEmptyCol + 1 > maxCols) {
+        maxCols = lastNonEmptyCol + 1;
+      }
+      nonEmptyRows.push({ excelRowNum: r + 1, values: rowVals });
+    }
+  }
+
+  if (nonEmptyRows.length === 0 || maxCols === 0) {
+    return { headers: [], rows: [] };
+  }
+
+  // Dynamic header detection across first 12 non-empty rows
+  let headerRowIdx = 0;
+  let maxScore = -1;
+  const allKeywords = [
+    'job', 'number', 'no', 'date', 'qty', 'balance', 'from', 'upto', 'days',
+    'qap', 'rpo', 'total', 'inspection', 'order', 'status', 'project', 'client', 'name',
+    'review', 'supplier', 'contractor', 'item', 'foi',
+  ];
+
+  for (let i = 0; i < Math.min(12, nonEmptyRows.length); i++) {
+    const row = nonEmptyRows[i].values;
+    const nonEmptyCells = row.filter((c) => c !== undefined && c !== null && String(c).trim() !== '');
+    if (nonEmptyCells.length === 0) continue;
+
+    let score = nonEmptyCells.length * 2;
+    for (const cell of nonEmptyCells) {
+      const s = String(cell).toLowerCase().trim();
+      if (allKeywords.some((k) => s.includes(k))) {
+        score += 5;
+      }
+      // Penalize rows that look like actual data rows containing valid job numbers
+      if (isValidJobNumber(s)) {
+        score -= 4;
+      }
+    }
+
+    if (score > maxScore) {
+      maxScore = score;
+      headerRowIdx = i;
+    }
+  }
+
+  const rawHeaders = nonEmptyRows[headerRowIdx].values;
+  const headers: string[] = [];
+  const seenHeaderCounts = new Map<string, number>();
+
+  for (let idx = 0; idx < maxCols; idx++) {
+    const val = rawHeaders[idx];
+    const cleaned =
+      val !== undefined && val !== null
+        ? String(val).replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim()
+        : '';
+    const baseHeader = cleaned.length > 0 ? cleaned : `Column_${idx + 1}`;
+    const prevCount = seenHeaderCounts.get(baseHeader) || 0;
+    seenHeaderCounts.set(baseHeader, prevCount + 1);
+    headers.push(prevCount === 0 ? baseHeader : `${baseHeader} (${prevCount + 1})`);
+  }
+
+  const dataEntries = nonEmptyRows.slice(headerRowIdx + 1);
+  const rows: Record<string, any>[] = [];
+
+  for (const entry of dataEntries) {
+    const rowObj: Record<string, any> = { __rowIndex: entry.excelRowNum };
+    headers.forEach((hdr, cIdx) => {
+      rowObj[hdr] = entry.values[cIdx] !== undefined ? entry.values[cIdx] : '';
+    });
+    rows.push(rowObj);
+  }
+
+  return { headers, rows };
 }
 
 /**
@@ -523,13 +867,15 @@ export class ExcelService {
    * Parses an Excel buffer and extracts sheet details, headers, row counts, preview rows.
    */
   public static parseWorkbookBuffer(
-    buffer: Buffer,
+    buffer: BinaryInput,
     originalName: string,
     workbookType: WorkbookType
   ): WorkbookMetadata {
-    const workbook = XLSX.read(buffer, {
-      type: 'buffer',
-      cellDates: true,
+    const bytes = toUint8Array(buffer);
+    const workbook = XLSX.read(bytes, {
+      type: 'array',
+      cellDates: false,
+      cellNF: true,
       cellFormula: false,
     });
 
@@ -537,7 +883,7 @@ export class ExcelService {
       return {
         type: workbookType,
         fileName: originalName,
-        fileSizeBytes: buffer.length,
+        fileSizeBytes: bytes.byteLength,
         uploadedAt: new Date().toISOString(),
         sheets: [],
         activeSheet: '',
@@ -553,16 +899,9 @@ export class ExcelService {
       const worksheet = workbook.Sheets[sheetName];
       if (!worksheet) continue;
 
-      ensureAccurateSheetRef(worksheet);
+      const { headers, rows } = readSheetMatrix(worksheet);
 
-      const rawData = XLSX.utils.sheet_to_json<any[]>(worksheet, {
-        header: 1,
-        blankrows: false,
-        raw: false,
-        dateNF: 'yyyy-mm-dd',
-      });
-
-      if (rawData.length === 0) {
+      if (headers.length === 0) {
         sheets.push({
           name: sheetName,
           rowCount: 0,
@@ -573,69 +912,20 @@ export class ExcelService {
         continue;
       }
 
-      // Dynamic header detection: Score the first 12 rows using keywords
-      let headerRowIndex = 0;
-      let maxScore = -1;
-      const allKeywords = [
-        'job', 'number', 'no', 'date', 'qty', 'balance', 'from', 'upto', 'days',
-        'qap', 'rpo', 'total', 'inspection', 'order', 'status', 'project', 'client', 'name',
-      ];
-
-      for (let i = 0; i < Math.min(12, rawData.length); i++) {
-        const row = rawData[i];
-        if (!Array.isArray(row)) continue;
-
-        const nonEmptyCells = row.filter(
-          (c) => c !== undefined && c !== null && String(c).trim() !== ''
-        );
-        if (nonEmptyCells.length === 0) continue;
-
-        let score = nonEmptyCells.length * 2;
-        for (const cell of nonEmptyCells) {
-          const s = String(cell).toLowerCase().trim();
-          if (allKeywords.some((k) => s.includes(k))) {
-            score += 5;
-          }
-        }
-
-        if (score > maxScore) {
-          maxScore = score;
-          headerRowIndex = i;
-        }
-      }
-
-      const rawHeaders = (rawData[headerRowIndex] || []) as any[];
-      let maxCols = Math.max(rawHeaders.length, 1);
-      for (const row of rawData) {
-        if (Array.isArray(row) && row.length > maxCols) {
-          maxCols = row.length;
-        }
-      }
-
-      // Build a strictly dense, non-empty string array of headers
-      const headers: string[] = [];
-      for (let idx = 0; idx < maxCols; idx++) {
-        const val = rawHeaders[idx];
-        const str = val !== undefined && val !== null ? String(val).trim() : '';
-        headers.push(str.length > 0 ? str : `Column_${idx + 1}`);
-      }
-
-      const dataRows = rawData.slice(headerRowIndex + 1);
       const previewRows: Record<string, any>[] = [];
-
-      for (let r = 0; r < Math.min(10, dataRows.length); r++) {
-        const rowData = dataRows[r];
-        if (!Array.isArray(rowData)) continue;
+      for (let r = 0; r < Math.min(10, rows.length); r++) {
+        const srcRow = rows[r];
         const rowObj: Record<string, any> = {};
-        headers.forEach((hdr, cIdx) => {
-          rowObj[hdr] = rowData[cIdx] !== undefined ? String(rowData[cIdx]).trim() : '';
+        headers.forEach((hdr) => {
+          const val = srcRow[hdr];
+          rowObj[hdr] = val !== undefined && val !== null ? String(val).trim() : '';
         });
         previewRows.push(rowObj);
       }
 
       sheets.push({
         name: sheetName,
-        rowCount: dataRows.length,
+        rowCount: rows.length,
         columnCount: headers.length,
         headers,
         previewRows,
@@ -650,7 +940,7 @@ export class ExcelService {
     return {
       type: workbookType,
       fileName: originalName,
-      fileSizeBytes: buffer.length,
+      fileSizeBytes: bytes.byteLength,
       uploadedAt: new Date().toISOString(),
       sheets,
       activeSheet,
@@ -661,7 +951,7 @@ export class ExcelService {
   }
 
   /**
-   * Generates auto-suggested column mappings using fuzzy matching against detected sheet headers.
+   * Generates auto-suggested column mappings using specificity-weighted matching against detected sheet headers.
    */
   public static autoMapHeaders(
     workbookType: WorkbookType,
@@ -683,6 +973,114 @@ export class ExcelService {
       .map((h) => String(h).trim())
       .filter((h) => h.length > 0);
 
+    const scoreCandidate = (
+      canonicalField: string,
+      label: string,
+      keywords: string[],
+      header: string
+    ): { score: number; confidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNMAPPED'; reason: string } => {
+      // Strip deduplication suffix " (2)" when normalizing header semantics
+      const baseHeader = header.replace(/\s*\(\d+\)$/, '');
+      const hNorm = baseHeader.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const hLower = baseHeader.toLowerCase();
+      const labelNorm = String(label || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      if (!hNorm) return { score: 0, confidence: 'UNMAPPED', reason: '' };
+
+      let baseScore = 0;
+      let confidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNMAPPED' = 'UNMAPPED';
+      let reason = '';
+
+      if (hNorm === labelNorm) {
+        baseScore = 100;
+        confidence = 'HIGH';
+        reason = 'Exact label match';
+      } else {
+        for (let idx = 0; idx < keywords.length; idx++) {
+          const kw = keywords[idx];
+          if (!kw) continue;
+          const kwNorm = String(kw).toLowerCase().replace(/[^a-z0-9]/g, '');
+          if (!kwNorm) continue;
+
+          if (hNorm === kwNorm) {
+            const exactScore = 96 - idx * 0.1;
+            if (exactScore > baseScore) {
+              baseScore = exactScore;
+              confidence = 'HIGH';
+              reason = `Matched keyword "${kw}"`;
+            }
+          } else if (
+            (kwNorm.length >= 3 && hNorm.includes(kwNorm)) ||
+            (hNorm.length > 5 && kwNorm.includes(hNorm))
+          ) {
+            const overlapLen = Math.min(kwNorm.length, hNorm.length);
+            const coverage = overlapLen / Math.max(kwNorm.length, hNorm.length);
+            const partialScore = 55 + Math.min(24, overlapLen) + coverage * 10 - idx * 0.05;
+            if (partialScore > baseScore) {
+              baseScore = partialScore;
+              confidence = partialScore >= 80 ? 'HIGH' : 'MEDIUM';
+              reason = `Partial keyword match "${kw}"`;
+            }
+          }
+        }
+      }
+
+      if (baseScore <= 0) {
+        return { score: 0, confidence: 'UNMAPPED', reason: '' };
+      }
+
+      // Domain-aware disambiguation modifiers so specific attended/approval/days columns always beat earlier generic columns
+      let modifier = 0;
+
+      if (canonicalField === 'job_number') {
+        if (/(name|desc|monitor|title|manager|engineer|client|location|status)/.test(hLower)) {
+          modifier -= 35;
+        }
+        if (/\bno\b|number|code|#/.test(hLower)) {
+          modifier += 8;
+        }
+      }
+
+      if (workbookType === 'excel2' && (canonicalField === 'inspection_from' || canonicalField === 'inspection_upto')) {
+        const isAttended = /attended|actual/.test(hLower);
+        const isScheduled = /sched|plan|offer|propos|request|expect|rais|call\s*date|intimat/.test(hLower);
+        if (isAttended) modifier += 22;
+        if (isScheduled && !isAttended) modifier -= 24;
+
+        if (canonicalField === 'inspection_from') {
+          if (/upto|up\s*to|\bend\b/.test(hLower) && !/from|start/.test(hLower)) modifier -= 40;
+          if (/from|start/.test(hLower)) modifier += 6;
+        } else {
+          if (/from|start/.test(hLower) && !/upto|up\s*to|\bto\b|\bend\b/.test(hLower)) modifier -= 40;
+          if (/upto|up\s*to|\bto\b|\bend\b/.test(hLower)) modifier += 6;
+        }
+      }
+
+      if (workbookType === 'excel2' && canonicalField === 'qap_approval') {
+        if (/approv|appl|appr/.test(hLower)) modifier += 16;
+        if (/request|\breq\b|\brev\b|submit|receiv|status|remark/.test(hLower) && !/approv|appl/.test(hLower)) {
+          modifier -= 28;
+        }
+      }
+
+      if (workbookType === 'excel2' && canonicalField === 'number_of_days') {
+        if (/no\.?\s*of\s*days|number\s*of\s*days|manday|man\s*day/.test(hLower)) modifier += 15;
+        if (/delay|notice|lead|gap|age|overdue|pending|advance/.test(hLower)) modifier -= 28;
+      }
+
+      if (workbookType === 'excel2' && canonicalField === 'review_dates') {
+        if (/date|dt/.test(hLower)) modifier += 10;
+        if (/status|remark|comment|by|name/.test(hLower) && !/date|dt/.test(hLower)) modifier -= 25;
+      }
+
+      const finalScore = baseScore + modifier;
+      if (finalScore < 45) {
+        return { score: 0, confidence: 'UNMAPPED', reason: '' };
+      }
+
+      return { score: finalScore, confidence, reason };
+    };
+
     for (const def of canonicalList) {
       let bestHeader: string | null = null;
       let bestConfidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNMAPPED' = 'UNMAPPED';
@@ -691,37 +1089,12 @@ export class ExcelService {
 
       for (const header of safeHeaders) {
         if (!header || assignedHeaders.has(header)) continue;
-        const hNorm = String(header).toLowerCase().replace(/[^a-z0-9]/g, '');
-
-        // 1. Exact match with canonical label or field
-        const labelNorm = String(def.label || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (hNorm === labelNorm) {
+        const candidate = scoreCandidate(def.canonicalField, def.label, def.keywords || [], header);
+        if (candidate.score > bestScore) {
+          bestScore = candidate.score;
           bestHeader = header;
-          bestConfidence = 'HIGH';
-          bestScore = 100;
-          matchReason = 'Exact label match';
-          break;
-        }
-
-        // 2. Keyword match
-        for (const kw of (def.keywords || [])) {
-          if (!kw) continue;
-          const kwNorm = String(kw).toLowerCase().replace(/[^a-z0-9]/g, '');
-          if (hNorm === kwNorm) {
-            if (bestScore < 90) {
-              bestHeader = header;
-              bestConfidence = 'HIGH';
-              bestScore = 90;
-              matchReason = `Matched keyword "${kw}"`;
-            }
-          } else if (hNorm.includes(kwNorm) || (hNorm.length > 5 && kwNorm.includes(hNorm))) {
-            if (bestScore < 70) {
-              bestHeader = header;
-              bestConfidence = 'MEDIUM';
-              bestScore = 70;
-              matchReason = `Partial keyword match "${kw}"`;
-            }
-          }
+          bestConfidence = candidate.confidence;
+          matchReason = candidate.reason;
         }
       }
 
@@ -833,12 +1206,14 @@ export class ExcelService {
    * Extracts raw row objects from an Excel buffer using a specific worksheet and header row.
    */
   public static extractSheetRows(
-    buffer: Buffer,
+    buffer: BinaryInput,
     sheetName: string
   ): { headers: string[]; rows: Record<string, any>[] } {
-    const workbook = XLSX.read(buffer, {
-      type: 'buffer',
-      cellDates: true,
+    const bytes = toUint8Array(buffer);
+    const workbook = XLSX.read(bytes, {
+      type: 'array',
+      cellDates: false,
+      cellNF: true,
       cellFormula: false,
     });
 
@@ -856,70 +1231,7 @@ export class ExcelService {
       return { headers: [], rows: [] };
     }
 
-    ensureAccurateSheetRef(worksheet);
-
-    const rawData = XLSX.utils.sheet_to_json<any[]>(worksheet, {
-      header: 1,
-      blankrows: false,
-      raw: false,
-      dateNF: 'yyyy-mm-dd',
-    });
-
-    if (rawData.length === 0) return { headers: [], rows: [] };
-
-    // Score rows to find header
-    let headerRowIndex = 0;
-    let maxScore = -1;
-    const allKeywords = [
-      'job', 'number', 'no', 'date', 'qty', 'balance', 'from', 'upto', 'days',
-      'qap', 'rpo', 'total', 'inspection', 'order', 'status', 'project', 'client', 'name',
-    ];
-
-    for (let i = 0; i < Math.min(12, rawData.length); i++) {
-      const row = rawData[i];
-      if (!Array.isArray(row)) continue;
-      const nonEmptyCells = row.filter((c) => c !== undefined && c !== null && String(c).trim() !== '');
-      if (nonEmptyCells.length === 0) continue;
-      let score = nonEmptyCells.length * 2;
-      for (const cell of nonEmptyCells) {
-        const s = String(cell).toLowerCase().trim();
-        if (allKeywords.some((k) => s.includes(k))) score += 5;
-      }
-      if (score > maxScore) {
-        maxScore = score;
-        headerRowIndex = i;
-      }
-    }
-
-    const rawHeaders = (rawData[headerRowIndex] || []) as any[];
-    let maxCols = Math.max(rawHeaders.length, 1);
-    for (const row of rawData) {
-      if (Array.isArray(row) && row.length > maxCols) {
-        maxCols = row.length;
-      }
-    }
-
-    const headers: string[] = [];
-    for (let idx = 0; idx < maxCols; idx++) {
-      const val = rawHeaders[idx];
-      const str = val !== undefined && val !== null ? String(val).trim() : '';
-      headers.push(str.length > 0 ? str : `Column_${idx + 1}`);
-    }
-
-    const dataRows = rawData.slice(headerRowIndex + 1);
-    const rows: Record<string, any>[] = [];
-
-    for (let r = 0; r < dataRows.length; r++) {
-      const rowData = dataRows[r];
-      if (!Array.isArray(rowData)) continue;
-      const rowObj: Record<string, any> = { __rowIndex: headerRowIndex + 2 + r };
-      headers.forEach((hdr, cIdx) => {
-        rowObj[hdr] = rowData[cIdx] !== undefined ? rowData[cIdx] : '';
-      });
-      rows.push(rowObj);
-    }
-
-    return { headers, rows };
+    return readSheetMatrix(worksheet);
   }
 
   /**
@@ -940,9 +1252,38 @@ export class ExcelService {
     const fromHdr = excel2Mapping.fields.find((f) => f.canonicalField === 'inspection_from')?.mappedHeader;
     const uptoHdr = excel2Mapping.fields.find((f) => f.canonicalField === 'inspection_upto')?.mappedHeader;
     const qapHdr = excel2Mapping.fields.find((f) => f.canonicalField === 'qap_approval')?.mappedHeader;
+    const revHdr = excel2Mapping.fields.find((f) => f.canonicalField === 'review_dates')?.mappedHeader;
 
     const rawDays = daysHdr ? row[daysHdr] : (row['No. of Days'] !== undefined ? row['No. of Days'] : row['Days']);
-    const numDays = rawDays !== undefined && rawDays !== null && String(rawDays).trim() !== '' ? Number(rawDays) : NaN;
+    let numDays = parseNumericValue(rawDays);
+
+    // Strict attended inspection dates ONLY (never fall back to planned/offered "Inspection Date (From)/(Upto)")
+    const effFrom = fromHdr ? row[fromHdr] : (row['Inspection Attended (From)'] ?? row['Inspection Date Attended From']);
+    const effUpto = uptoHdr ? row[uptoHdr] : (row['Inspection Attended(Upto)'] ?? row['Inspection Date Attended Upto']);
+
+    const fromParsedDirect = !isBlankOrPlaceholder(effFrom) ? EilDateParser.parse(effFrom) : null;
+    const uptoParsedDirect = !isBlankOrPlaceholder(effUpto) ? EilDateParser.parse(effUpto) : null;
+    const hasFrom = Boolean(fromParsedDirect && fromParsedDirect.isValid);
+    const hasUpto = Boolean(uptoParsedDirect && uptoParsedDirect.isValid);
+
+    const rawQap = qapHdr ? row[qapHdr] : (row['QAP appl.'] ?? row['QAP Approval']);
+    const hasQap = !isBlankOrPlaceholder(rawQap);
+
+    const rawRev = revHdr ? row[revHdr] : (row['Review dates'] ?? row['Review date'] ?? row['Review Date(s)']);
+    const hasRev = !isBlankOrPlaceholder(rawRev);
+
+    // If No. of Days is blank on an in-month attended inspection row, derive inclusive calendar days from From-Upto
+    if (isNaN(numDays) && (hasFrom || hasUpto)) {
+      const probeFrom = hasFrom ? effFrom : effUpto;
+      const probeUpto = hasUpto ? effUpto : effFrom;
+      const probe = EilDateParser.evaluateInspectionDates(probeFrom, probeUpto, evaluationMonth, 1);
+      if (probe.isIncluded && probe.fromParsed.date && probe.uptoParsed.date) {
+        const diffDays = Math.round(
+          Math.abs(probe.uptoParsed.date.getTime() - probe.fromParsed.date.getTime()) / (24 * 60 * 60 * 1000)
+        ) + 1;
+        numDays = Math.max(1, diffDays);
+      }
+    }
 
     if (isNaN(numDays) || numDays <= 0) {
       return {
@@ -953,37 +1294,6 @@ export class ExcelService {
         reason: 'Missing, non-numeric, or zero working days on call record',
       };
     }
-
-    const isBlankOrPlaceholder = (val: any): boolean => {
-      if (val === undefined || val === null) return true;
-      const s = String(val).trim().toLowerCase();
-      return (
-        s === '' ||
-        s === '-' ||
-        s === '--' ||
-        s === '0' ||
-        s === 'no' ||
-        s === 'false' ||
-        s === 'nil' ||
-        s === 'na' ||
-        s === 'n/a' ||
-        s === 'none'
-      );
-    };
-
-    // Strict attended inspection dates ONLY (never fall back to planned/offered "Inspection Date (From)/(Upto)")
-    const effFrom = fromHdr ? row[fromHdr] : (row['Inspection Attended (From)'] ?? row['Inspection Date Attended From']);
-    const effUpto = uptoHdr ? row[uptoHdr] : (row['Inspection Attended(Upto)'] ?? row['Inspection Date Attended Upto']);
-
-    const hasFrom = !isBlankOrPlaceholder(effFrom);
-    const hasUpto = !isBlankOrPlaceholder(effUpto);
-
-    const rawQap = qapHdr ? row[qapHdr] : (row['QAP appl.'] ?? row['QAP Approval']);
-    const hasQap = !isBlankOrPlaceholder(rawQap);
-
-    const revHdr = excel2Mapping.fields.find((f) => f.canonicalField === 'review_dates')?.mappedHeader;
-    const rawRev = revHdr ? row[revHdr] : (row['Review dates'] ?? row['Review date'] ?? row['Review Date(s)']);
-    const hasRev = !isBlankOrPlaceholder(rawRev);
 
     let isInspectionValid = false;
     let inspectionActiveDays = 0;
@@ -1016,29 +1326,38 @@ export class ExcelService {
       };
     }
 
-    // CASE B — QAP Approval record (Inspection attended dates absent)
-    if (hasQap && (!hasFrom && !hasUpto)) {
-      const dateCandidates = [
-        rawQap,
-        row['QAP appl.'],
-        row['QAP rev. request'],
-        row['Date received'],
-        row['QAP Date'],
-        row['Date'],
-        row['Call Date'],
-      ];
-      let qapDateResolved: any = undefined;
-      for (const cand of dateCandidates) {
-        if (cand !== undefined && cand !== null && String(cand).trim() !== '') {
-          const parsed = EilDateParser.parse(cand);
-          if (parsed.isValid && parsed.date) {
-            qapDateResolved = cand;
-            break;
+    // CASE B — QAP Approval record (In-month QAP when inspection is not active in month)
+    if (hasQap) {
+      const directQapEval = EilDateParser.evaluateQapDate(rawQap, evaluationMonth);
+      const rawQapHasExplicitDate =
+        Boolean(directQapEval.parsedDate) || EilDateParser.extractDateMonths(rawQap).length > 0;
+
+      let qapEval: { isIncluded: boolean; reason?: string; parsedDate?: string } = directQapEval;
+
+      // Only fall back to secondary date columns when rawQap is a non-date indicator (e.g. "Yes", "Approved")
+      if (!qapEval.isIncluded && !rawQapHasExplicitDate) {
+        const fallbackCandidates = [
+          row['QAP Approval Date'],
+          row['QAP Date'],
+          row['QAP rev. request'],
+          row['Date received'],
+          row['Date'],
+          row['Call Date'],
+        ];
+        for (const cand of fallbackCandidates) {
+          if (cand !== undefined && cand !== null && String(cand).trim() !== '') {
+            const evalCand = EilDateParser.evaluateQapDate(cand, evaluationMonth);
+            if (evalCand.isIncluded) {
+              qapEval = evalCand;
+              break;
+            }
+            if (!qapEval.parsedDate && evalCand.parsedDate) {
+              qapEval = evalCand;
+            }
           }
         }
       }
 
-      const qapEval = EilDateParser.evaluateQapDate(qapDateResolved, evaluationMonth);
       if (qapEval.isIncluded) {
         const hours = Math.round(numDays * 100) / 100;
         return {
@@ -1053,8 +1372,8 @@ export class ExcelService {
       }
     }
 
-    // CASE C — Review dates record (No inspection dates, QAP Approval is blank)
-    if (hasRev && !hasQap && (!hasFrom && !hasUpto)) {
+    // CASE C — Review dates record (No in-month inspection or in-month QAP; valid Review dates in month)
+    if (hasRev) {
       const revEval = EilDateParser.evaluateReviewDate(rawRev, evaluationMonth);
       if (revEval.isIncluded) {
         const hours = Math.round(numDays * 100) / 100;
@@ -1078,31 +1397,41 @@ export class ExcelService {
   }
 
   /**
-   * Reconciles job numbers across Excel 1, Excel 2, and Excel 3.
-   * New Authoritative Job Discovery Rule: Final Jobs = J1 UNION J2
+   * Reconciles job numbers across Excel 1 (Consolidated Report), Excel 2 (Call Logs), and optional Excel 3.
+   * Authoritative Job Discovery Rule: Final Jobs = J1 UNION J2
    * - J1: All distinct valid jobs found in Excel 1 (Consolidated Report)
-   * - J2: All distinct valid jobs found in Excel 2 (PM Call Logs) whose records qualify for the selected evaluation month
+   * - J2: All distinct valid jobs found in Excel 2 (PM Call Logs), regardless of evaluation-month date eligibility
+   *   (manhour calculations still strictly filter activity to the selected evaluation month).
    */
   public static reconcileJobs(
-    excel1Buffer: Buffer,
-    excel1Mapping: WorkbookMappingConfig,
-    excel2Buffer: Buffer,
-    excel2Mapping: WorkbookMappingConfig,
-    excel3Buffer: Buffer,
-    excel3Mapping: WorkbookMappingConfig,
-    evaluationMonth: string = '2026-08'
+    excel1Buffer: BinaryInput | null | undefined,
+    excel1Mapping: WorkbookMappingConfig | null | undefined,
+    excel2Buffer: BinaryInput | null | undefined,
+    excel2Mapping: WorkbookMappingConfig | null | undefined,
+    excel3Buffer?: BinaryInput | null,
+    excel3Mapping?: WorkbookMappingConfig | null,
+    evaluationMonth: string = getDefaultEvaluationMonth()
   ): JobReconciliationSummary {
-    const jobHdr1 = excel1Mapping.fields.find((f) => f.canonicalField === 'job_number')?.mappedHeader;
-    const foiHdr1 = excel1Mapping.fields.find((f) => f.canonicalField === 'foi_number')?.mappedHeader;
+    const jobHdr1 = excel1Mapping?.fields?.find((f) => f.canonicalField === 'job_number')?.mappedHeader;
+    const foiHdr1 = excel1Mapping?.fields?.find((f) => f.canonicalField === 'foi_number')?.mappedHeader;
 
-    const jobHdr2 = excel2Mapping.fields.find((f) => f.canonicalField === 'job_number')?.mappedHeader;
-    const foiHdr2 = excel2Mapping.fields.find((f) => f.canonicalField === 'foi_number')?.mappedHeader;
+    const jobHdr2 = excel2Mapping?.fields?.find((f) => f.canonicalField === 'job_number')?.mappedHeader;
+    const foiHdr2 = excel2Mapping?.fields?.find((f) => f.canonicalField === 'foi_number')?.mappedHeader;
 
-    const jobHdr3 = excel3Mapping.fields.find((f) => f.canonicalField === 'job_number')?.mappedHeader;
+    const jobHdr3 = excel3Mapping?.fields?.find((f) => f.canonicalField === 'job_number')?.mappedHeader;
 
-    const data1 = this.extractSheetRows(excel1Buffer, excel1Mapping.selectedSheet);
-    const data2 = this.extractSheetRows(excel2Buffer, excel2Mapping.selectedSheet);
-    const data3 = this.extractSheetRows(excel3Buffer, excel3Mapping.selectedSheet);
+    const data1 =
+      excel1Buffer && excel1Mapping?.selectedSheet
+        ? this.extractSheetRows(excel1Buffer, excel1Mapping.selectedSheet)
+        : { headers: [], rows: [] };
+    const data2 =
+      excel2Buffer && excel2Mapping?.selectedSheet
+        ? this.extractSheetRows(excel2Buffer, excel2Mapping.selectedSheet)
+        : { headers: [], rows: [] };
+    const data3 =
+      excel3Buffer && excel3Mapping?.selectedSheet
+        ? this.extractSheetRows(excel3Buffer, excel3Mapping.selectedSheet)
+        : { headers: [], rows: [] };
 
     const jobsMap = new Map<string, {
       foiNumbers: Set<string>;
@@ -1155,8 +1484,15 @@ export class ExcelService {
     }
 
     // 2. Process Excel 2 (PM Call Logs) -> J2
-    // J2 = distinct valid Job Nos whose records qualify for the selected current evaluation month
-    if (jobHdr2) {
+    // Include ALL distinct valid Job Nos from Excel 2 (even if their calls fall outside the selected month).
+    // Also detect active date months present in Excel 2 so the UI can flag month mismatches cleanly.
+    const detectedExcel2Months: Record<string, number> = {};
+    if (jobHdr2 && excel2Mapping) {
+      const fromHdr2 = excel2Mapping.fields.find((f) => f.canonicalField === 'inspection_from')?.mappedHeader;
+      const uptoHdr2 = excel2Mapping.fields.find((f) => f.canonicalField === 'inspection_upto')?.mappedHeader;
+      const qapHdr2 = excel2Mapping.fields.find((f) => f.canonicalField === 'qap_approval')?.mappedHeader;
+      const revHdr2 = excel2Mapping.fields.find((f) => f.canonicalField === 'review_dates')?.mappedHeader;
+
       for (const row of data2.rows) {
         const jn = normalizeJobNumber(row[jobHdr2]);
         if (!jn) continue;
@@ -1164,34 +1500,54 @@ export class ExcelService {
         const evalRes = this.evaluateExcel2RowEligibility(row, excel2Mapping, evaluationMonth);
         const foi = extractFoi(row, foiHdr2);
 
-        let entry = jobsMap.get(jn);
-        if (entry) {
-          // Case A or already registered in union
-          entry.inExcel2 = true;
-          entry.excel2RowCount += 1;
-          if (evalRes.isEligible) entry.excel2EligibleRowCount += 1;
-          if (foi) entry.foiNumbers.add(foi);
-        } else {
-          // Job not in Excel 1: include ONLY if it qualifies for current evaluation month (Case C)
-          // If it only belongs to another month (Case D), DO NOT add to jobsMap!
-          if (evalRes.isEligible) {
-            entry = {
-              foiNumbers: new Set<string>(),
-              inExcel1: false,
-              inExcel2: true,
-              inExcel3: false,
-              excel1RowCount: 0,
-              excel2RowCount: 1,
-              excel2EligibleRowCount: 1,
-            };
-            if (foi) entry.foiNumbers.add(foi);
-            jobsMap.set(jn, entry);
+        // Collect unique months present on this call row for month-mismatch diagnostics
+        const rowMonths = new Set<string>();
+        const dateCells = [
+          fromHdr2 ? row[fromHdr2] : row['Inspection Attended (From)'],
+          uptoHdr2 ? row[uptoHdr2] : row['Inspection Attended(Upto)'],
+          qapHdr2 ? row[qapHdr2] : row['QAP appl.'],
+          revHdr2 ? row[revHdr2] : row['Review dates'],
+        ];
+        for (const dc of dateCells) {
+          for (const m of EilDateParser.extractDateMonths(dc)) {
+            rowMonths.add(m);
           }
         }
+        for (const m of rowMonths) {
+          detectedExcel2Months[m] = (detectedExcel2Months[m] || 0) + 1;
+        }
+
+        let entry = jobsMap.get(jn);
+        if (!entry) {
+          entry = {
+            foiNumbers: new Set<string>(),
+            inExcel1: false,
+            inExcel2: true,
+            inExcel3: false,
+            excel1RowCount: 0,
+            excel2RowCount: 0,
+            excel2EligibleRowCount: 0,
+          };
+          jobsMap.set(jn, entry);
+        }
+        entry.inExcel2 = true;
+        entry.excel2RowCount += 1;
+        if (evalRes.isEligible) entry.excel2EligibleRowCount += 1;
+        if (foi) entry.foiNumbers.add(foi);
       }
     }
 
-    // 3. Cross-reference with Excel 3 (Master Template) for jobs in the union
+    // Determine most active detected Excel 2 month if current evaluationMonth has 0 active rows
+    const detectedMonthEntries = Object.entries(detectedExcel2Months).sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return b[0].localeCompare(a[0]);
+    });
+    const suggestedEvaluationMonth =
+      detectedMonthEntries.length > 0 && !detectedExcel2Months[evaluationMonth]
+        ? detectedMonthEntries[0][0]
+        : null;
+
+    // 3. Cross-reference with optional Excel 3 (Master Template) for jobs in the union
     if (jobHdr3) {
       for (const row of data3.rows) {
         const jn = normalizeJobNumber(row[jobHdr3]);
@@ -1259,7 +1615,7 @@ export class ExcelService {
         origin,
         excel2EligibilityStatus,
         matchStatus,
-        selected: true,
+        selected: false,
       });
     }
 
@@ -1275,6 +1631,8 @@ export class ExcelService {
       missingExcel3,
       excel3Only: 0,
       jobs: reconciledJobs,
+      detectedExcel2Months,
+      suggestedEvaluationMonth,
     };
   }
 
@@ -1435,8 +1793,8 @@ export class ExcelService {
       const rowIndex = r.__rowIndex || 0;
       const cellRef = balColLtr && rowIndex ? `${balColLtr}${rowIndex}` : `Row ${rowIndex}`;
 
-      const numBal = rawBal !== undefined && rawBal !== null && String(rawBal).trim() !== '' ? Number(rawBal) : NaN;
-      const isRpoBlank = rawRpo === undefined || rawRpo === null || String(rawRpo).trim() === '';
+      const numBal = parseNumericValue(rawBal);
+      const isRpoBlank = isBlankOrPlaceholder(rawRpo);
 
       let classification: Excel1OrderRecord['classification'] = 'INVALID';
       let classificationLabel = 'Invalid / Non-Numeric';
@@ -1470,14 +1828,7 @@ export class ExcelService {
         });
       } else if (numBal === 0) {
         // Balance Quantity == 0
-        const isOcsBlank =
-          rawOcs === undefined ||
-          rawOcs === null ||
-          String(rawOcs).trim() === '' ||
-          String(rawOcs).trim() === '-' ||
-          String(rawOcs).trim().toLowerCase() === 'nil' ||
-          String(rawOcs).trim().toLowerCase() === 'na' ||
-          String(rawOcs).trim().toLowerCase() === 'n/a';
+        const isOcsBlank = isBlankOrPlaceholder(rawOcs);
 
         if (!isOcsBlank) {
           // OCS Date is POPULATED: Order has an OCS record.
@@ -1620,7 +1971,7 @@ export class ExcelService {
 
     for (const r of jobRows2) {
       const rowIndex = r.__rowIndex || 0;
-      const rawDays = daysHdr2 ? r[daysHdr2] : (r['No. of Days'] ?? r['Number of Days']);
+      const rawDays = daysHdr2 ? r[daysHdr2] : (r['No. of Days'] ?? r['Number of Days'] ?? r['Days']);
       const rawFrom = fromHdr2 ? r[fromHdr2] : (r['Inspection Attended (From)'] ?? r['Inspection Date Attended From']);
       const rawUpto = uptoHdr2 ? r[uptoHdr2] : (r['Inspection Attended(Upto)'] ?? r['Inspection Date Attended Upto']);
       const rawQap = qapHdr2 ? r[qapHdr2] : (r['QAP appl.'] ?? r['QAP Approval']);
@@ -1630,10 +1981,36 @@ export class ExcelService {
       const rawItem = itemHdr2 ? r[itemHdr2] : (r['Item'] ?? r['Material'] ?? r['Equipment'] ?? r['Item Description']);
       const cellRef = daysColLtr && rowIndex ? `${daysColLtr}${rowIndex}` : `Row ${rowIndex}`;
 
-      const numDays = rawDays !== undefined && rawDays !== null && String(rawDays).trim() !== '' ? Number(rawDays) : NaN;
+      // Strict attended inspection dates ONLY (validate actual parseable dates so non-date text like "Pending" never blocks QAP/Review)
+      const effFrom = rawFrom;
+      const effUpto = rawUpto;
+      const fromParsedDirect = !isBlankOrPlaceholder(effFrom) ? EilDateParser.parse(effFrom) : null;
+      const uptoParsedDirect = !isBlankOrPlaceholder(effUpto) ? EilDateParser.parse(effUpto) : null;
+      const hasFrom = Boolean(fromParsedDirect && fromParsedDirect.isValid);
+      const hasUpto = Boolean(uptoParsedDirect && uptoParsedDirect.isValid);
+
+      let numDays = parseNumericValue(rawDays);
+      let daysDerivedFromDates = false;
+
+      // If No. of Days is blank on a valid in-month attended inspection row, derive inclusive calendar days from From-Upto
+      if (isNaN(numDays) && (hasFrom || hasUpto)) {
+        const probeFrom = hasFrom ? effFrom : effUpto;
+        const probeUpto = hasUpto ? effUpto : effFrom;
+        const probe = EilDateParser.evaluateInspectionDates(probeFrom, probeUpto, evaluationMonth, 1);
+        if (probe.isIncluded && probe.fromParsed.date && probe.uptoParsed.date) {
+          const diffDays = Math.round(
+            Math.abs(probe.uptoParsed.date.getTime() - probe.fromParsed.date.getTime()) / (24 * 60 * 60 * 1000)
+          ) + 1;
+          numDays = Math.max(1, diffDays);
+          daysDerivedFromDates = true;
+        }
+      }
+
+      const callFoi = extractRowFoi(r, foiHdr2);
+      if (callFoi) distinctFois.add(callFoi);
 
       if (isNaN(numDays)) {
-        warnings.push(`Excel 2 row ${rowIndex}: No. of Days is missing or non-numeric ("${rawDays}").`);
+        warnings.push(`Excel 2 row ${rowIndex}: No. of Days is missing or non-numeric ("${rawDays ?? ''}").`);
         warningAuditDetails.push({
           warningType: 'Missing / Non-Numeric Days',
           field: 'No. of Days',
@@ -1649,34 +2026,34 @@ export class ExcelService {
           sourceValue: rawDays ?? '',
           problem: 'No. of Days is missing or non-numeric.',
           effect: 'This record did not qualify for standard automated hour credit.',
-          recommendedAction: 'Review raw source value in Excel 2 or apply a manual override in Step 5 Review & Approve.',
+          recommendedAction: 'Check column mapping in Edit Columns or edit the job values directly in Step 3.',
+        });
+
+        // Preserve every matched Excel 2 call row in Details so nothing disappears silently
+        sourceCallsExcel2.push({
+          rowIndex,
+          callNo: String(r['S.No'] || r['S.No.'] || r['Call No'] || r['Call No.'] || rowIndex),
+          foiNumber: callFoi || undefined,
+          vendor: String(rawSupplier || r['Supplier'] || r['Vendor'] || r['Manufacturer'] || '').trim(),
+          contractor: String(rawContractor || r['Contractor/ Main Supplier'] || r['Contractor/Main Supplier'] || r['Contractor'] || r['Main Supplier'] || '').trim(),
+          itemDescription: String(rawItem || r['Item'] || r['Material'] || r['Item Description'] || '').trim(),
+          callStage: String(r['Handled By'] || r['Call Stage'] || r['Stage'] || ''),
+          inspectionFrom: effFrom ? String(effFrom) : '',
+          inspectionUpto: effUpto ? String(effUpto) : '',
+          reviewDates: rawRev ? String(rawRev) : '',
+          qapApproval: rawQap ? String(rawQap) : '',
+          numberOfDays: 0,
+          multiplier: '× 0',
+          computedMh: 0,
+          status: 'ZERO_DAYS',
+          reason: `Excluded: Missing or non-numeric No. of Days ("${rawDays ?? ''}")`,
+          sourceCell: cellRef,
+          sourceSheet: excel2Mapping.selectedSheet,
+          eligibility: 'Excluded',
+          rawRecord: r,
         });
         continue;
       }
-
-      const isBlankOrPlaceholder = (val: any): boolean => {
-        if (val === undefined || val === null) return true;
-        const s = String(val).trim().toLowerCase();
-        return (
-          s === '' ||
-          s === '-' ||
-          s === '--' ||
-          s === '0' ||
-          s === 'no' ||
-          s === 'false' ||
-          s === 'nil' ||
-          s === 'na' ||
-          s === 'n/a' ||
-          s === 'none'
-        );
-      };
-
-      // Strict attended inspection dates ONLY (never fall back to planned/offered "Inspection Date (From)/(Upto)")
-      const effFrom = rawFrom;
-      const effUpto = rawUpto;
-
-      const hasFrom = !isBlankOrPlaceholder(effFrom);
-      const hasUpto = !isBlankOrPlaceholder(effUpto);
 
       let isInspectionValid = false;
       let inspectionActiveDays = 0;
@@ -1689,7 +2066,9 @@ export class ExcelService {
         if (inspEval.isIncluded && inspEval.activeDays > 0) {
           isInspectionValid = true;
           inspectionActiveDays = inspEval.activeDays;
-          inspectionNote = inspEval.reason;
+          inspectionNote = daysDerivedFromDates
+            ? `${inspEval.reason} (No. of Days was blank; derived ${numDays} inclusive day${numDays === 1 ? '' : 's'} from From–Upto dates)`
+            : inspEval.reason;
         } else {
           lineage.push({
             field: 'Inspection (Excluded)',
@@ -1717,27 +2096,39 @@ export class ExcelService {
       let qapResolvedDate: any = undefined;
       let qapEvalResult: any = undefined;
       if (hasQap) {
-        const dateCandidates = [
-          rawQap,
-          r['QAP appl.'],
-          r['QAP rev. request'],
-          r['Date received'],
-          r['QAP Date'],
-          r['Date'],
-          r['Call Date'],
-        ];
-        for (const cand of dateCandidates) {
-          if (cand !== undefined && cand !== null && String(cand).trim() !== '') {
-            const parsed = EilDateParser.parse(cand);
-            if (parsed.isValid && parsed.date) {
-              qapResolvedDate = cand;
-              break;
+        const directQapEval = EilDateParser.evaluateQapDate(rawQap, evaluationMonth);
+        const rawQapHasExplicitDate =
+          Boolean(directQapEval.parsedDate) || EilDateParser.extractDateMonths(rawQap).length > 0;
+        qapResolvedDate = rawQap;
+        qapEvalResult = directQapEval;
+
+        if (directQapEval.isIncluded) {
+          isQapValid = true;
+        } else if (!rawQapHasExplicitDate) {
+          // Only fall back to secondary date columns when rawQap is a non-date indicator (e.g. "Yes", "Approved")
+          const fallbackCandidates = [
+            r['QAP Approval Date'],
+            r['QAP Date'],
+            r['QAP rev. request'],
+            r['Date received'],
+            r['Date'],
+            r['Call Date'],
+          ];
+          for (const cand of fallbackCandidates) {
+            if (cand !== undefined && cand !== null && String(cand).trim() !== '') {
+              const evalCand = EilDateParser.evaluateQapDate(cand, evaluationMonth);
+              if (evalCand.isIncluded) {
+                qapResolvedDate = cand;
+                qapEvalResult = evalCand;
+                isQapValid = true;
+                break;
+              }
+              if (!qapEvalResult?.parsedDate && evalCand.parsedDate) {
+                qapResolvedDate = cand;
+                qapEvalResult = evalCand;
+              }
             }
           }
-        }
-        qapEvalResult = EilDateParser.evaluateQapDate(qapResolvedDate, evaluationMonth);
-        if (qapEvalResult.isIncluded) {
-          isQapValid = true;
         }
       }
 
@@ -1778,7 +2169,7 @@ export class ExcelService {
             sourceRow: rowIndex,
             sourceCell: cellRef,
             column: `${daysHdr2 || 'No. of Days'} & ${fromHdr2 || 'From'} - ${uptoHdr2 || 'Upto'}`,
-            rawValues: { From: effFrom, Upto: effUpto, QAP: rawQap, ReviewDates: rawRev, NoOfDays: rawDays },
+            rawValues: { From: effFrom, Upto: effUpto, QAP: rawQap, ReviewDates: rawRev, NoOfDays: daysDerivedFromDates ? `${numDays} (derived)` : rawDays },
             ruleApplied: 'Inspection priority applied over QAP/Review. Overlapping indicators flagged; no double-counting.',
             intermediateCalculation: `${inspectionActiveDays} days attended in ${evaluationMonth} × 8 hours/day = ${hours} MH (Others = 0 MH)`,
             calculatedValue: hours,
@@ -1786,7 +2177,9 @@ export class ExcelService {
           });
         } else {
           callStatus = 'INCLUDED_INSPECTION';
-          callReason = `Included: Inspection in Month (${inspectionActiveDays} days × 8 = ${hours} MH)`;
+          callReason = daysDerivedFromDates
+            ? `Included: Inspection in Month (${inspectionActiveDays} derived days × 8 = ${hours} MH)`
+            : `Included: Inspection in Month (${inspectionActiveDays} days × 8 = ${hours} MH)`;
           lineage.push({
             field: 'Inspection',
             sourceWorkbook: 'Excel 2',
@@ -1794,15 +2187,15 @@ export class ExcelService {
             sourceRow: rowIndex,
             sourceCell: cellRef,
             column: `${daysHdr2 || 'No. of Days'} & ${fromHdr2 || 'From'} - ${uptoHdr2 || 'Upto'}`,
-            rawValues: { From: effFrom, Upto: effUpto, NoOfDays: rawDays, ActiveDays: inspectionActiveDays },
+            rawValues: { From: effFrom, Upto: effUpto, NoOfDays: daysDerivedFromDates ? `${numDays} (derived)` : rawDays, ActiveDays: inspectionActiveDays },
             ruleApplied: `Inspection = Number of Days (${inspectionActiveDays}) × 8 = ${hours}`,
             intermediateCalculation: `${inspectionActiveDays} days attended in ${evaluationMonth} × 8 hours/day = ${hours} MH`,
             calculatedValue: hours,
             notes: `Inspection dates attended valid. ${inspectionNote} Inspection = ${hours}, Others = 0`,
           });
         }
-      } else if (hasQap && isQapValid && (!hasFrom && !hasUpto)) {
-        // Case B — QAP Approval record (Inspection dates absent. QAP Approval present in month).
+      } else if (hasQap && isQapValid && numDays > 0) {
+        // Case B — QAP Approval record (Inspection not active in month; QAP Approval valid in month).
         const hours = Math.round(numDays * 100) / 100;
         totalOthersHours += hours;
         multiplier = '× 1';
@@ -1810,7 +2203,7 @@ export class ExcelService {
         callEligibility = 'Eligible';
 
         if (hasRev) {
-          // Case E — Both QAP Approval and Review dates present without inspection dates.
+          // Case E — Both QAP Approval and Review dates present without in-month inspection dates.
           // Count Number of Days only ONCE under Others. Do not add same record twice.
           callStatus = 'INCLUDED_QAP_WITH_CONFLICT';
           callReason = `Included: Others (${numDays} days × 1 = ${hours} MH). Both QAP Approval and Review dates present; counted only once under Others.`;
@@ -1845,8 +2238,8 @@ export class ExcelService {
             notes: `QAP Approval date (${qapEvalResult?.parsedDate || qapResolvedDate}) valid for ${evaluationMonth}. Decimal value preserved (${hours}), not multiplied by 8. Inspection = 0`,
           });
         }
-      } else if (hasRev && isReviewValid && !hasQap && (!hasFrom && !hasUpto)) {
-        // Case C — Review dates record (No inspection dates, QAP Approval is blank, Review dates valid in month)
+      } else if (hasRev && isReviewValid && numDays > 0) {
+        // Case C — Review dates record (No in-month inspection or in-month QAP; Review dates valid in month)
         const hours = Math.round(numDays * 100) / 100;
         totalOthersHours += hours;
         callStatus = 'INCLUDED_REVIEW';
@@ -1868,7 +2261,7 @@ export class ExcelService {
           calculatedValue: hours,
           notes: `Review dates valid for ${evaluationMonth}. Decimal value preserved (${hours}), not multiplied by 8. Inspection = 0`,
         });
-      } else if (numDays === 0) {
+      } else if (numDays <= 0) {
         callStatus = 'ZERO_DAYS';
         callReason = 'Excluded: 0 Working Days recorded on call';
         multiplier = '× 0';
@@ -1903,9 +2296,6 @@ export class ExcelService {
         computedMh = 0;
         callEligibility = 'Excluded';
       }
-
-      const callFoi = extractRowFoi(r, foiHdr2);
-      if (callFoi) distinctFois.add(callFoi);
 
       sourceCallsExcel2.push({
         rowIndex,
@@ -1993,19 +2383,19 @@ export class ExcelService {
   }
 
   /**
-   * Generates the finalized Output Excel workbook using Excel 3 as the master template.
-   * Preserves styles, formulas, and existing structure non-destructively using ExcelJS.
+   * Generates the finalized Output Excel workbook (standalone or preserving remarks from optional Excel 3).
    */
   public static async generateOutputWorkbook(
-    excel3Buffer: Buffer,
-    excel3Mapping: WorkbookMappingConfig,
+    excel3Buffer: BinaryInput | null | undefined,
+    excel3Mapping: WorkbookMappingConfig | null | undefined,
     approvedReviews: Record<string, ReviewItem>,
-    evaluationMonth: string
-  ): Promise<{ buffer: Buffer; report: OutputValidationReport }> {
-    const workbook = new ExcelJS.Workbook();
+    evaluationMonth: string,
+    selectedJobs?: string[]
+  ): Promise<{ buffer: Uint8Array; report: OutputValidationReport }> {
+    const workbook = createExcelWorkbook();
 
     // Extract active evaluation month strings (e.g. "2026-10" -> "Oct'26")
-    const [yearStr, monthStr] = (evaluationMonth || '2026-10').split('-');
+    const [yearStr, monthStr] = (evaluationMonth || getDefaultEvaluationMonth()).split('-');
     const evalYear = parseInt(yearStr, 10);
     const evalMonthNum = parseInt(monthStr, 10);
     const MONTH_ABBRS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2015,18 +2405,29 @@ export class ExcelService {
     const primarySheetName = `ConsolidatedMHrequirement${monthAbbr}${yy}`;
     const sheetTitle = `Consolidated man hour requirement  for ${monthAbbr}'${yy}`;
 
-    // Filter approved in-scope jobs (only jobs present in Excel 1 that were audited & approved)
-    const approvedReviewsList = Object.values(approvedReviews).filter(
-      (r) => r.approvalStatus !== 'BLOCKED' && r.approvalStatus !== 'FLAGGED'
-    );
+    // Strictly restrict output to explicitly selected jobs when provided
+    const selectedSet =
+      Array.isArray(selectedJobs)
+        ? new Set(selectedJobs.map((j) => normalizeJobNumber(j)).filter(Boolean))
+        : null;
+
+    // Filter approved in-scope jobs strictly excluding unselected, blocked, or flagged jobs
+    const approvedReviewsList = Object.values(approvedReviews).filter((r) => {
+      if (!r || !r.jobNumber) return false;
+      if (r.approvalStatus === 'BLOCKED' || r.approvalStatus === 'FLAGGED') return false;
+      if (selectedSet !== null) {
+        const normJn = normalizeJobNumber(r.jobNumber);
+        if (!normJn || !selectedSet.has(normJn)) return false;
+      }
+      return true;
+    });
     approvedReviewsList.sort((a, b) => (a.jobNumber || '').localeCompare(b.jobNumber || ''));
 
     // Create primary active requirement worksheet
     const sheet = workbook.addWorksheet(primarySheetName);
 
     // Row 1: Title Banner
-    // Row 1: Title Banner
-    sheet.mergeCells('A1:L1');
+    sheet.mergeCells('A1:K1');
     const r1 = sheet.getRow(1);
     r1.height = 30;
     const c1 = r1.getCell(1);
@@ -2040,7 +2441,7 @@ export class ExcelService {
     };
 
     // Row 2: Subtitle Banner
-    sheet.mergeCells('A2:L2');
+    sheet.mergeCells('A2:K2');
     const r2 = sheet.getRow(2);
     r2.height = 20;
     const c2 = r2.getCell(1);
@@ -2053,11 +2454,10 @@ export class ExcelService {
       fgColor: { argb: 'FFFFE0B2' }, // Light amber
     };
 
-    // Row 3: Table Header Row (12 Authoritative Columns)
+    // Row 3: Table Header Row (11 Authoritative Columns - without FOI Number)
     const headers = [
       'S.No',
       'Job No',
-      'FOI Number',
       'No. of Running orders',
       'Orders for FD f/up',
       'OCS done',
@@ -2088,39 +2488,60 @@ export class ExcelService {
       };
     });
 
-    // Column widths (12 columns)
+    // Column widths (11 columns)
     sheet.getColumn(1).width = 8;  // S.No
     sheet.getColumn(2).width = 14; // Job No
-    sheet.getColumn(3).width = 18; // FOI Number
-    sheet.getColumn(4).width = 18; // Running orders
-    sheet.getColumn(5).width = 18; // Orders for FD
-    sheet.getColumn(6).width = 12; // OCS done
-    sheet.getColumn(7).width = 10; // Exp.
-    sheet.getColumn(8).width = 10; // Inspn
-    sheet.getColumn(9).width = 10; // Others
-    sheet.getColumn(10).width = 10; // Meeting
-    sheet.getColumn(11).width = 12; // Total
-    sheet.getColumn(12).width = 55; // *Others/ Remarks
+    sheet.getColumn(3).width = 18; // Running orders
+    sheet.getColumn(4).width = 18; // Orders for FD
+    sheet.getColumn(5).width = 12; // OCS done
+    sheet.getColumn(6).width = 10; // Exp.
+    sheet.getColumn(7).width = 10; // Inspn
+    sheet.getColumn(8).width = 10; // Others
+    sheet.getColumn(9).width = 10; // Meeting
+    sheet.getColumn(10).width = 12; // Total
+    sheet.getColumn(11).width = 58; // *Others/ Remarks
 
-    // Extract existing template remarks from Excel 3 to ensure meaningful remarks are preserved
+    // Extract existing template remarks from optional Excel 3 ONLY for selected approved jobs
+    const inScopeJobSet = new Set(approvedReviewsList.map((r) => normalizeJobNumber(r.jobNumber)));
     const existingRemarksMap: Record<string, string> = {};
-    try {
-      const templateWb = new ExcelJS.Workbook();
-      await templateWb.xlsx.load(excel3Buffer);
-      const tSheet = templateWb.getWorksheet(excel3Mapping.selectedSheet) || templateWb.worksheets[0];
-      if (tSheet) {
-        tSheet.eachRow((r, rowNum) => {
-          if (rowNum >= 3) {
-            const jVal = normalizeJobNumber(r.getCell(2).value);
-            const remVal = r.getCell(12).value;
-            if (jVal && remVal && typeof remVal === 'string' && remVal.trim() !== '' && !remVal.includes('[EIL AUDITED]')) {
-              existingRemarksMap[jVal] = remVal.trim();
+    if (excel3Buffer) {
+      try {
+        const templateWb = createExcelWorkbook();
+        await templateWb.xlsx.load(toArrayBuffer(excel3Buffer));
+        const tSheet =
+          (excel3Mapping?.selectedSheet ? templateWb.getWorksheet(excel3Mapping.selectedSheet) : undefined) ||
+          templateWb.worksheets[0];
+        if (tSheet) {
+          // Detect whether template has Remarks in Col 11 or Col 12
+          let remarkColIdx = 11;
+          const headerProbe = tSheet.getRow(3);
+          for (let c = 1; c <= 14; c++) {
+            const hText = String(headerProbe.getCell(c).value ?? '').toLowerCase();
+            if (hText.includes('remark') || hText.includes('*others')) {
+              remarkColIdx = c;
+              break;
             }
           }
-        });
+          tSheet.eachRow((r, rowNum) => {
+            if (rowNum >= 4) {
+              const jVal = normalizeJobNumber(r.getCell(2).value);
+              const remVal = r.getCell(remarkColIdx).value;
+              if (
+                jVal &&
+                inScopeJobSet.has(jVal) &&
+                remVal &&
+                typeof remVal === 'string' &&
+                remVal.trim() !== '' &&
+                !remVal.includes('[EIL AUDITED]')
+              ) {
+                existingRemarksMap[jVal] = remVal.trim();
+              }
+            }
+          });
+        }
+      } catch (e) {
+        console.warn('Could not read existing remarks from template:', e);
       }
-    } catch (e) {
-      console.warn('Could not read existing remarks from template:', e);
     }
 
     // Populate rows starting from Row 4 (ONLY verified and approved in-scope jobs)
@@ -2142,57 +2563,101 @@ export class ExcelService {
       jnCell.font = { name: 'Calibri', size: 11, bold: true };
       jnCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
-      // Col 3: FOI Number
-      const foiCell = row.getCell(3);
-      foiCell.value = item.foiNumber || '';
-      foiCell.alignment = { horizontal: 'center', vertical: 'middle' };
-
-      // Col 4: Running orders
-      const roCell = row.getCell(4);
+      // Col 3: Running orders
+      const roCell = row.getCell(3);
       roCell.value = item.runningOrders;
       roCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 5: Orders for FD
-      const fdCell = row.getCell(5);
+      // Col 4: Orders for FD
+      const fdCell = row.getCell(4);
       fdCell.value = item.fd;
       fdCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 6: OCS done
-      const ocsCell = row.getCell(6);
+      // Col 5: OCS done
+      const ocsCell = row.getCell(5);
       ocsCell.value = item.ocsDone;
       ocsCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 7: Exp.
-      const expCell = row.getCell(7);
+      // Col 6: Exp.
+      const expCell = row.getCell(6);
       expCell.value = item.expediting;
       expCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 8: Inspn
-      const inspCell = row.getCell(8);
+      // Col 7: Inspn
+      const inspCell = row.getCell(7);
       inspCell.value = item.inspection;
       inspCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 9: Others
-      const othCell = row.getCell(9);
+      // Col 8: Others
+      const othCell = row.getCell(8);
       othCell.value = item.others;
       othCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 10: Meeting
-      const mtgCell = row.getCell(10);
+      // Col 9: Meeting
+      const mtgCell = row.getCell(9);
       mtgCell.value = item.meeting || 0;
       mtgCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 11: Total (Live formula: =G{row}+H{row}+I{row}+J{row})
-      const totCell = row.getCell(11);
-      totCell.value = { formula: `G${curRow}+H${curRow}+I${curRow}+J${curRow}`, result: item.total };
+      // Col 10: Total (Live formula: =F{row}+G{row}+H{row}+I{row})
+      const totCell = row.getCell(10);
+      totCell.value = { formula: `F${curRow}+G${curRow}+H${curRow}+I${curRow}`, result: item.total };
       totCell.font = { name: 'Calibri', size: 11, bold: true };
       totCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 12: *Others/ Remarks (Deduplicated Others: QAP Approval & Review Dates only)
-      const remCell = row.getCell(12);
+      // Col 11: *Others/ Remarks (Short-form non-zero summary + Deduplicated QAP/Review details)
+      const remCell = row.getCell(11);
       const existingTemplateRemark = existingRemarksMap[item.jobNumber] || '';
 
-      // Include ONLY qualifying Others-contributing Call Logs records (QAP or Review dates)
+      const fmtShortNum = (val: number): string => {
+        const rounded = Math.round((Number(val) || 0) * 100) / 100;
+        return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+      };
+
+      // Build concise short-form summary including ONLY non-zero / non-empty fields
+      const summaryParts: string[] = [];
+      if ((Number(item.runningOrders) || 0) > 0) {
+        summaryParts.push(`RO: ${fmtShortNum(item.runningOrders)}`);
+      }
+      if ((Number(item.fd) || 0) > 0) {
+        summaryParts.push(`FD: ${fmtShortNum(item.fd)}`);
+      }
+      if ((Number(item.ocsDone) || 0) > 0) {
+        const ocsDates = Array.from(
+          new Set(
+            (item.sourceOrdersExcel1 || [])
+              .filter((o) => o.classification === 'OCS_DONE' && o.ocsDate && !isBlankOrPlaceholder(o.ocsDate))
+              .map((o) => {
+                const parsed = EilDateParser.parse(o.ocsDate);
+                return parsed.isValid && parsed.formattedDate
+                  ? parsed.formattedDate
+                  : String(o.ocsDate).trim();
+              })
+          )
+        );
+        summaryParts.push(
+          ocsDates.length > 0
+            ? `OCS: ${fmtShortNum(item.ocsDone)} (${ocsDates.join(', ')})`
+            : `OCS: ${fmtShortNum(item.ocsDone)}`
+        );
+      }
+      if ((Number(item.expediting) || 0) > 0) {
+        summaryParts.push(`Exp: ${fmtShortNum(item.expediting)} MH`);
+      }
+      if ((Number(item.inspection) || 0) > 0) {
+        summaryParts.push(`Inspn: ${fmtShortNum(item.inspection)} MH`);
+      }
+      if ((Number(item.others) || 0) > 0) {
+        summaryParts.push(`Others: ${fmtShortNum(item.others)} MH`);
+      }
+      if ((Number(item.meeting) || 0) > 0) {
+        summaryParts.push(`Mtg: ${fmtShortNum(item.meeting)} MH`);
+      }
+      if ((Number(item.total) || 0) > 0) {
+        summaryParts.push(`Total: ${fmtShortNum(item.total)} MH`);
+      }
+      const shortSummaryLine = summaryParts.join(' | ');
+
+      // Include qualifying Others-contributing Call Logs records (QAP or Review dates)
       const othersCalls = (item.sourceCallsExcel2 || []).filter(
         (c) =>
           c.status === 'INCLUDED_QAP' ||
@@ -2200,7 +2665,7 @@ export class ExcelService {
           c.status === 'INCLUDED_REVIEW'
       );
 
-      let finalRemark = '';
+      let combinedCallRemarks = '';
       if (othersCalls.length > 0) {
         // Merge repeated entries sharing identical (Contractor, Supplier, Item) and sum Days
         const mergedMap = new Map<string, { contractor: string; supplier: string; item: string; days: number }>();
@@ -2231,25 +2696,26 @@ export class ExcelService {
           (entry) =>
             `Contractor: ${entry.contractor} | Supplier: ${entry.supplier} | Item: ${entry.item} | Days: ${entry.days}`
         );
-        const combinedCallRemarks = callRemarkLines.join('\n');
-
-        if (item.isOverridden && item.auditNotes) {
-          finalRemark = `[AUDITED - MANUAL OVERRIDE] ${item.auditNotes.trim()}\n${combinedCallRemarks}`;
-        } else if (existingTemplateRemark) {
-          finalRemark = `${combinedCallRemarks}\n[Template Note: ${existingTemplateRemark}]`;
-        } else {
-          finalRemark = combinedCallRemarks;
-        }
-      } else {
-        // No qualifying Others records for this job
-        if (item.isOverridden && item.auditNotes) {
-          finalRemark = `[AUDITED - MANUAL OVERRIDE] ${item.auditNotes.trim()}`;
-        } else if (existingTemplateRemark) {
-          finalRemark = existingTemplateRemark;
-        } else {
-          finalRemark = '';
-        }
+        combinedCallRemarks = callRemarkLines.join('\n');
       }
+
+      const remarkSegments: string[] = [];
+      if (item.isOverridden && item.auditNotes) {
+        remarkSegments.push(`[AUDITED - MANUAL OVERRIDE] ${item.auditNotes.trim()}`);
+      }
+      if (shortSummaryLine) {
+        remarkSegments.push(shortSummaryLine);
+      }
+      if (combinedCallRemarks) {
+        remarkSegments.push(combinedCallRemarks);
+      }
+      if (existingTemplateRemark) {
+        remarkSegments.push(
+          remarkSegments.length > 0 ? `[Template Note: ${existingTemplateRemark}]` : existingTemplateRemark
+        );
+      }
+
+      const finalRemark = remarkSegments.join('\n');
 
       remCell.value = finalRemark;
       remCell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
@@ -2260,7 +2726,7 @@ export class ExcelService {
 
       // Zebra striping and borders
       const isEven = curRow % 2 === 0;
-      for (let c = 1; c <= 12; c++) {
+      for (let c = 1; c <= 11; c++) {
         const cell = row.getCell(c);
         cell.border = {
           top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
@@ -2280,7 +2746,7 @@ export class ExcelService {
       curRow++;
     }
 
-    // Insert Leave Row: ['', 'Leave', '', '', '', '', '', '', '', 8, 8, 'Annual Leave']
+    // Insert Leave Row: ['', 'Leave', '', '', '', '', '', '', 8, 8, 'Annual Leave']
     const leaveRow = sheet.getRow(curRow);
     leaveRow.height = 22;
     leaveRow.getCell(1).value = '';
@@ -2293,16 +2759,15 @@ export class ExcelService {
     leaveRow.getCell(6).value = '';
     leaveRow.getCell(7).value = '';
     leaveRow.getCell(8).value = '';
-    leaveRow.getCell(9).value = '';
-    leaveRow.getCell(10).value = 8;
+    leaveRow.getCell(9).value = 8;
+    leaveRow.getCell(9).alignment = { horizontal: 'right', vertical: 'middle' };
+    leaveRow.getCell(10).value = { formula: `F${curRow}+G${curRow}+H${curRow}+I${curRow}`, result: 8 };
+    leaveRow.getCell(10).font = { name: 'Calibri', size: 11, bold: true };
     leaveRow.getCell(10).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(11).value = { formula: `G${curRow}+H${curRow}+I${curRow}+J${curRow}`, result: 8 };
-    leaveRow.getCell(11).font = { name: 'Calibri', size: 11, bold: true };
-    leaveRow.getCell(11).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(12).value = 'Annual Leave';
-    leaveRow.getCell(12).alignment = { horizontal: 'left', vertical: 'middle' };
+    leaveRow.getCell(11).value = 'Annual Leave';
+    leaveRow.getCell(11).alignment = { horizontal: 'left', vertical: 'middle' };
 
-    for (let c = 1; c <= 12; c++) {
+    for (let c = 1; c <= 11; c++) {
       const cell = leaveRow.getCell(c);
       cell.border = {
         top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
@@ -2320,27 +2785,26 @@ export class ExcelService {
 
     const lastDataRow = curRow - 1; // Includes jobs and leave row
 
-    // Summary TOTAL row summing columns 4 to 11 across all rows (startJobRow to lastDataRow)
+    // Summary TOTAL row summing columns 3 to 10 across all rows (startJobRow to lastDataRow)
     const totRow = sheet.getRow(curRow);
     totRow.height = 26;
     totRow.getCell(1).value = '';
     totRow.getCell(2).value = 'TOTAL';
     totRow.getCell(2).font = { name: 'Calibri', size: 11, bold: true };
     totRow.getCell(2).alignment = { horizontal: 'center', vertical: 'middle' };
-    totRow.getCell(3).value = '';
 
-    for (let c = 4; c <= 11; c++) {
-      const colLetter = String.fromCharCode(64 + c); // 4->D, 5->E, 6->F, 7->G, 8->H, 9->I, 10->J, 11->K
+    for (let c = 3; c <= 10; c++) {
+      const colLetter = String.fromCharCode(64 + c); // 3->C, 4->D, 5->E, 6->F, 7->G, 8->H, 9->I, 10->J
       const cell = totRow.getCell(c);
       cell.value = { formula: `SUM(${colLetter}${startJobRow}:${colLetter}${lastDataRow})` };
       cell.font = { name: 'Calibri', size: 11, bold: true };
       cell.alignment = { horizontal: 'right', vertical: 'middle' };
     }
     const totalApprovedManhours = approvedReviewsList.reduce((sum, item) => sum + (item.total || 0), 0) + 8; // Including 8h leave
-    totRow.getCell(12).value = `Total Verified: ${Math.round(totalApprovedManhours * 100) / 100} MH across ${approvedReviewsList.length} approved jobs + Leave`;
-    totRow.getCell(12).font = { name: 'Calibri', size: 10, italic: true, bold: true };
+    totRow.getCell(11).value = `Total Verified: ${Math.round(totalApprovedManhours * 100) / 100} MH across ${approvedReviewsList.length} approved jobs + Leave`;
+    totRow.getCell(11).font = { name: 'Calibri', size: 10, italic: true, bold: true };
 
-    for (let c = 1; c <= 12; c++) {
+    for (let c = 1; c <= 11; c++) {
       const cell = totRow.getCell(c);
       cell.fill = {
         type: 'pattern',
@@ -2380,8 +2844,8 @@ export class ExcelService {
     summarySheet.columns = [
       { header: 'Parameter / Job Field', key: 'col1', width: 28 },
       { header: 'Value / Running Orders', key: 'col2', width: 22 },
-      { header: 'FOI Number', key: 'col3', width: 20 },
-      { header: 'Origin', key: 'col4', width: 22 },
+      { header: 'Origin', key: 'col3', width: 22 },
+      { header: 'Running Orders', key: 'col4', width: 18 },
       { header: 'Orders for FD', key: 'col5', width: 18 },
       { header: 'OCS Done', key: 'col6', width: 18 },
       { header: 'Expediting (MH)', key: 'col7', width: 18 },
@@ -2399,7 +2863,7 @@ export class ExcelService {
     summarySheet.addRow(['Total In-Scope Jobs Exported', updatedRows]);
     summarySheet.addRow(['Total Auditor Overrides', approvedReviewsList.filter((r) => r.isOverridden).length]);
     summarySheet.addRow(['Formula Integrity Status', 'PASS (Exp + Inspn + Others + Meeting)']);
-    summarySheet.addRow(['Template Version', 'EIL-REV-2026.3 Authoritative Master (12 Columns)']);
+    summarySheet.addRow(['Template Version', 'EIL-REV-2026.4 Authoritative Master (11 Columns)']);
 
     summarySheet.getRow(1).font = { bold: true };
 
@@ -2408,7 +2872,6 @@ export class ExcelService {
     const tblHdr = summarySheet.addRow([
       'S.No',
       'Job Number',
-      'FOI Number',
       'Origin',
       'Running Orders',
       'Orders for FD',
@@ -2431,7 +2894,6 @@ export class ExcelService {
       summarySheet.addRow([
         auditSNo++,
         item.jobNumber,
-        item.foiNumber || '-',
         item.origin || 'Consolidated Report',
         item.runningOrders,
         item.fd,
@@ -2499,14 +2961,14 @@ export class ExcelService {
       const jobCellVal = String(row.getCell(2).value ?? '').trim();
       const matchedKey = testSampleJobKeys.find((k) => jobCellVal === k);
       if (matchedKey && !verifiedSampleJobs.some((v) => v.jobNumber === matchedKey)) {
-        const roVal = Number((row.getCell(4).value as any)?.result ?? row.getCell(4).value ?? 0);
-        const fdVal = Number((row.getCell(5).value as any)?.result ?? row.getCell(5).value ?? 0);
-        const ocsVal = Number((row.getCell(6).value as any)?.result ?? row.getCell(6).value ?? 0);
-        const expVal = Number((row.getCell(7).value as any)?.result ?? row.getCell(7).value ?? 0);
-        const inspVal = Number((row.getCell(8).value as any)?.result ?? row.getCell(8).value ?? 0);
-        const othVal = Number((row.getCell(9).value as any)?.result ?? row.getCell(9).value ?? 0);
-        const mtgVal = Number((row.getCell(10).value as any)?.result ?? row.getCell(10).value ?? 0);
-        const totVal = Number((row.getCell(11).value as any)?.result ?? row.getCell(11).value ?? 0);
+        const roVal = Number((row.getCell(3).value as any)?.result ?? row.getCell(3).value ?? 0);
+        const fdVal = Number((row.getCell(4).value as any)?.result ?? row.getCell(4).value ?? 0);
+        const ocsVal = Number((row.getCell(5).value as any)?.result ?? row.getCell(5).value ?? 0);
+        const expVal = Number((row.getCell(6).value as any)?.result ?? row.getCell(6).value ?? 0);
+        const inspVal = Number((row.getCell(7).value as any)?.result ?? row.getCell(7).value ?? 0);
+        const othVal = Number((row.getCell(8).value as any)?.result ?? row.getCell(8).value ?? 0);
+        const mtgVal = Number((row.getCell(9).value as any)?.result ?? row.getCell(9).value ?? 0);
+        const totVal = Number((row.getCell(10).value as any)?.result ?? row.getCell(10).value ?? 0);
         
         verifiedSampleJobs.push({
           jobNumber: matchedKey,
@@ -2537,11 +2999,11 @@ export class ExcelService {
     });
 
     const outputBuffer = await workbook.xlsx.writeBuffer();
-    const finalOutBuf = Buffer.from(outputBuffer);
+    const finalOutBytes = toUint8Array(outputBuffer as BinaryInput);
 
     // CRITICAL: Physical verification by reloading generated buffer
-    const reloadWb = new ExcelJS.Workbook();
-    await reloadWb.xlsx.load(finalOutBuf);
+    const reloadWb = createExcelWorkbook();
+    await reloadWb.xlsx.load(toArrayBuffer(finalOutBytes));
     const reloadSheet = reloadWb.getWorksheet(primarySheetName) || reloadWb.worksheets[0];
     if (!reloadSheet) {
       throw new Error(`Master template worksheet "${primarySheetName}" missing upon physical reload.`);
@@ -2604,7 +3066,7 @@ export class ExcelService {
       verifiedSampleJobs,
     };
 
-    return { buffer: Buffer.from(outputBuffer), report };
+    return { buffer: finalOutBytes, report };
   }
 
   /**
