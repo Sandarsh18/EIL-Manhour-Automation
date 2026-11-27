@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Download,
   ArrowLeft,
@@ -11,6 +11,7 @@ import {
   Loader2,
   SlidersHorizontal,
   Calendar,
+  Save,
 } from 'lucide-react';
 import { ReviewItem } from '../types/eil.ts';
 import { CalculationEvidenceModal } from './CalculationEvidenceModal.tsx';
@@ -27,9 +28,14 @@ interface Step3ReviewDownloadViewProps {
   reviewItems: Record<string, ReviewItem>;
   evaluationMonth: string;
   suggestedEvaluationMonth?: string | null;
+  activeProjectName?: string | null;
+  activeProjectSavedAt?: string | null;
+  hasSourceWorkbooks?: boolean;
   onUpdateItem: (jobNumber: string, updates: Partial<ReviewItem>) => Promise<void>;
   onDeleteItem: (jobNumber: string) => Promise<void>;
   onDownloadExcel: () => Promise<string | null>;
+  onOpenSaveModal?: () => void;
+  onRenameActiveProject?: (newName: string) => Promise<void>;
   onSwitchMonth?: (month: string) => void;
   onOpenColumnsDrawer?: () => void;
   onBack: () => void;
@@ -45,13 +51,32 @@ function formatMonthLabel(ym: string): string {
   return `${MONTH_NAMES[idx] || m[2]} ${m[1]}`;
 }
 
+function parseOptionalAssignedWh(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (s === '') return null;
+  const num = Number(s);
+  if (Number.isNaN(num) || num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
+function computeShortfall(assignedWh: number | null, total: number): number | null {
+  if (assignedWh === null) return null;
+  return Math.round((assignedWh - (Number(total) || 0)) * 100) / 100;
+}
+
 export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = ({
   reviewItems,
   evaluationMonth,
   suggestedEvaluationMonth = null,
+  activeProjectName = null,
+  activeProjectSavedAt = null,
+  hasSourceWorkbooks = true,
   onUpdateItem,
   onDeleteItem,
   onDownloadExcel,
+  onOpenSaveModal,
+  onRenameActiveProject,
   onSwitchMonth,
   onOpenColumnsDrawer,
   onBack,
@@ -69,10 +94,22 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
     inspection: string;
     others: string;
     meeting: string;
+    assignedWh: string;
     auditNotes: string;
   } | null>(null);
+  const [assignedDrafts, setAssignedDrafts] = useState<Record<string, string>>({});
   const [savingRow, setSavingRow] = useState(false);
   const [lastDownloadedFile, setLastDownloadedFile] = useState<string | null>(null);
+
+  // Inline rename for currently open saved snapshot
+  const [renamingSnapshot, setRenamingSnapshot] = useState(false);
+  const [snapshotNameDraft, setSnapshotNameDraft] = useState('');
+  const [savingSnapshotName, setSavingSnapshotName] = useState(false);
+
+  // Sync local assignedWh draft cache whenever incoming reviewItems change (e.g. after loading a project)
+  useEffect(() => {
+    setAssignedDrafts({});
+  }, [activeProjectName, evaluationMonth]);
 
   const itemsList = useMemo(() => {
     return (Object.values(reviewItems || {}) as ReviewItem[])
@@ -83,22 +120,35 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
       .sort((a, b) => (a.jobNumber || '').localeCompare(b.jobNumber || ''));
   }, [reviewItems]);
 
+  const getEffectiveAssignedWh = (item: ReviewItem): number | null => {
+    if (Object.prototype.hasOwnProperty.call(assignedDrafts, item.jobNumber)) {
+      return parseOptionalAssignedWh(assignedDrafts[item.jobNumber]);
+    }
+    return parseOptionalAssignedWh(item.assignedWh);
+  };
+
   const dataCounts = useMemo(() => {
     let hasData = 0;
     for (const item of itemsList) {
-      if (hasReviewItemData(item)) hasData++;
+      const effectiveAwh = Object.prototype.hasOwnProperty.call(assignedDrafts, item.jobNumber)
+        ? parseOptionalAssignedWh(assignedDrafts[item.jobNumber])
+        : parseOptionalAssignedWh(item.assignedWh);
+      if (hasReviewItemData({ ...item, assignedWh: effectiveAwh })) hasData++;
     }
     return {
       all: itemsList.length,
       hasData,
       empty: itemsList.length - hasData,
     };
-  }, [itemsList]);
+  }, [itemsList, assignedDrafts]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return itemsList.filter((item) => {
-      const populated = hasReviewItemData(item);
+      const effectiveAwh = Object.prototype.hasOwnProperty.call(assignedDrafts, item.jobNumber)
+        ? parseOptionalAssignedWh(assignedDrafts[item.jobNumber])
+        : parseOptionalAssignedWh(item.assignedWh);
+      const populated = hasReviewItemData({ ...item, assignedWh: effectiveAwh });
       if (dataFilter === 'HAS_DATA' && !populated) return false;
       if (dataFilter === 'EMPTY' && populated) return false;
 
@@ -109,7 +159,7 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
       }
       return true;
     });
-  }, [itemsList, searchQuery, dataFilter]);
+  }, [itemsList, searchQuery, dataFilter, assignedDrafts]);
 
   const totals = useMemo(() => {
     return itemsList.reduce(
@@ -122,6 +172,15 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
         acc.others += Number(item.others) || 0;
         acc.meeting += Number(item.meeting) || 0;
         acc.total += Number(item.total) || 0;
+
+        const awh = Object.prototype.hasOwnProperty.call(assignedDrafts, item.jobNumber)
+          ? parseOptionalAssignedWh(assignedDrafts[item.jobNumber])
+          : parseOptionalAssignedWh(item.assignedWh);
+        if (awh !== null) {
+          acc.hasAnyAssigned = true;
+          acc.assignedWh += awh;
+          acc.shortfall += awh - (Number(item.total) || 0);
+        }
         return acc;
       },
       {
@@ -133,16 +192,49 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
         others: 0,
         meeting: 0,
         total: 0,
+        assignedWh: 0,
+        shortfall: 0,
+        hasAnyAssigned: false,
       }
     );
-  }, [itemsList]);
+  }, [itemsList, assignedDrafts]);
 
   const fmt = (n: number) => {
     const rounded = Math.round((Number(n) || 0) * 100) / 100;
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
   };
 
+  const renderShortfallBadge = (sf: number | null) => {
+    if (sf === null) {
+      return (
+        <span className="inline-flex items-center justify-end min-w-[42px] px-2 py-0.5 text-slate-400 font-mono text-xs">
+          —
+        </span>
+      );
+    }
+    if (sf < 0) {
+      return (
+        <span className="inline-flex items-center justify-end min-w-[46px] px-2 py-0.5 rounded-md bg-rose-100 border border-rose-300 text-rose-900 font-bold font-mono text-xs shadow-2xs">
+          {fmt(sf)}
+        </span>
+      );
+    }
+    if (sf === 0) {
+      return (
+        <span className="inline-flex items-center justify-end min-w-[46px] px-2 py-0.5 rounded-md bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold font-mono text-xs shadow-2xs">
+          0
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center justify-end min-w-[46px] px-2 py-0.5 rounded-md bg-amber-200/85 border border-amber-400 text-slate-950 font-bold font-mono text-xs shadow-2xs">
+        {fmt(sf)}
+      </span>
+    );
+  };
+
   const startEdit = (item: ReviewItem) => {
+    const currentAwh = getEffectiveAssignedWh(item);
     setEditingJobNo(item.jobNumber);
     setEditDraft({
       runningOrders: String(item.runningOrders ?? 0),
@@ -152,6 +244,7 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
       inspection: String(item.inspection ?? 0),
       others: String(item.others ?? 0),
       meeting: String(item.meeting ?? 0),
+      assignedWh: currentAwh !== null ? String(currentAwh) : '',
       auditNotes: item.auditNotes || '',
     });
   };
@@ -172,6 +265,7 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
       const inspection = parseFloat(editDraft.inspection) || 0;
       const others = parseFloat(editDraft.others) || 0;
       const meeting = parseFloat(editDraft.meeting) || 0;
+      const assignedWh = parseOptionalAssignedWh(editDraft.assignedWh);
 
       await onUpdateItem(item.jobNumber, {
         runningOrders,
@@ -181,6 +275,7 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
         inspection,
         others,
         meeting,
+        assignedWh,
         isOverridden: true,
         overriddenFields: {
           ...item.overriddenFields,
@@ -194,6 +289,11 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
         },
         auditNotes: editDraft.auditNotes.trim(),
         approvalStatus: 'APPROVED',
+      });
+      setAssignedDrafts((prev) => {
+        const next = { ...prev };
+        delete next[item.jobNumber];
+        return next;
       });
       setEditingJobNo(null);
       setEditDraft(null);
@@ -215,10 +315,44 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
     });
   };
 
+  const handleAssignedWhCommit = async (item: ReviewItem, rawValue: string) => {
+    const nextVal = parseOptionalAssignedWh(rawValue);
+    const prevVal = parseOptionalAssignedWh(item.assignedWh);
+
+    setAssignedDrafts((prev) => {
+      const next = { ...prev };
+      delete next[item.jobNumber];
+      return next;
+    });
+
+    if (nextVal === prevVal) return;
+
+    await onUpdateItem(item.jobNumber, {
+      assignedWh: nextVal,
+      approvalStatus: item.approvalStatus === 'BLOCKED' ? 'BLOCKED' : 'APPROVED',
+    });
+  };
+
   const handleDownload = async () => {
     const fileName = await onDownloadExcel();
     if (fileName) {
       setLastDownloadedFile(fileName);
+    }
+  };
+
+  const handleCommitSnapshotRename = async () => {
+    if (!onRenameActiveProject) return;
+    const trimmed = snapshotNameDraft.trim();
+    if (!trimmed || trimmed === activeProjectName) {
+      setRenamingSnapshot(false);
+      return;
+    }
+    setSavingSnapshotName(true);
+    try {
+      await onRenameActiveProject(trimmed);
+      setRenamingSnapshot(false);
+    } finally {
+      setSavingSnapshotName(false);
     }
   };
 
@@ -239,11 +373,68 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
   const isFilteredView = dataFilter !== 'ALL' || searchQuery.trim().length > 0;
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5">
+    <div className="max-w-7xl mx-auto space-y-5">
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Review & Download</h1>
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Review & Download</h1>
+            {activeProjectName && (
+              <div className="flex items-center gap-1.5 text-xs text-slate-600">
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                {renamingSnapshot ? (
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={snapshotNameDraft}
+                      onChange={(e) => setSnapshotNameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleCommitSnapshotRename();
+                        if (e.key === 'Escape') setRenamingSnapshot(false);
+                      }}
+                      className="h-7 px-2 text-xs font-medium text-slate-900 bg-white border border-blue-500 rounded-md focus:outline-none w-56"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      disabled={savingSnapshotName}
+                      onClick={handleCommitSnapshotRename}
+                      className="h-7 px-2 text-xs font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-md cursor-pointer"
+                      title="Save name"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRenamingSnapshot(false)}
+                      className="h-7 w-7 flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded-md cursor-pointer"
+                      title="Cancel"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-medium text-slate-800">
+                    <span>{activeProjectName}</span>
+                    {onRenameActiveProject && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSnapshotNameDraft(activeProjectName);
+                          setRenamingSnapshot(true);
+                        }}
+                        className="p-1 text-slate-500 hover:text-blue-700 hover:bg-slate-100 rounded transition-colors cursor-pointer"
+                        title="Rename saved project"
+                        aria-label="Rename saved project"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1 tabular-nums">
             <span>Month {evaluationMonth}</span>
             <span aria-hidden="true">·</span>
@@ -252,6 +443,12 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-medium text-amber-800">{dataCounts.hasData} with data</span>
+            {activeProjectSavedAt && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Saved {new Date(activeProjectSavedAt).toLocaleDateString()}</span>
+              </>
+            )}
             {lastDownloadedFile && (
               <>
                 <span aria-hidden="true">·</span>
@@ -263,8 +460,8 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {onOpenColumnsDrawer && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenColumnsDrawer && hasSourceWorkbooks && (
             <button
               type="button"
               onClick={onOpenColumnsDrawer}
@@ -272,6 +469,23 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
             >
               <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
               <span>Edit Columns</span>
+            </button>
+          )}
+
+          {onOpenSaveModal && (
+            <button
+              type="button"
+              id="step3-save-project-btn"
+              disabled={itemsList.length === 0}
+              onClick={onOpenSaveModal}
+              className={`h-10 px-3.5 text-xs font-medium border rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                itemsList.length > 0
+                  ? 'text-slate-800 bg-white hover:bg-slate-50 border-slate-300 cursor-pointer'
+                  : 'text-slate-400 bg-slate-50 border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              <Save className="w-3.5 h-3.5 text-slate-600" />
+              <span>Save Project</span>
             </button>
           )}
 
@@ -329,7 +543,7 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                 Switch to {formatMonthLabel(suggestedEvaluationMonth)}
               </button>
             )}
-            {onOpenColumnsDrawer && (
+            {onOpenColumnsDrawer && hasSourceWorkbooks && (
               <button
                 type="button"
                 onClick={onOpenColumnsDrawer}
@@ -342,8 +556,8 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
         </div>
       )}
 
-      {/* Single-Elevation 4-Metric Summary Strip */}
-      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 md:grid-cols-4 divide-y md:divide-y-0 md:divide-x divide-slate-200">
+      {/* Single-Elevation Summary Strip */}
+      <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 md:grid-cols-5 divide-y md:divide-y-0 md:divide-x divide-slate-200">
         <div className="px-5 py-3.5">
           <div className="text-xs text-slate-500">Selected Jobs</div>
           <div className="text-xl font-mono font-semibold text-slate-900 mt-0.5 tabular-nums">
@@ -366,6 +580,28 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
           <div className="text-xs text-slate-500">Total Manhours</div>
           <div className="text-xl font-mono font-semibold text-blue-700 mt-0.5 tabular-nums">
             {fmt(totals.total)} <span className="text-xs font-normal text-slate-400">MH</span>
+          </div>
+        </div>
+        <div className="px-5 py-3.5">
+          <div className="text-xs text-slate-500">Net Shortfall</div>
+          <div
+            className={`text-xl font-mono font-semibold mt-0.5 tabular-nums ${
+              !totals.hasAnyAssigned
+                ? 'text-slate-400'
+                : totals.shortfall < 0
+                ? 'text-rose-700'
+                : totals.shortfall === 0
+                ? 'text-emerald-700'
+                : 'text-amber-800'
+            }`}
+          >
+            {totals.hasAnyAssigned ? (
+              <>
+                {fmt(totals.shortfall)} <span className="text-xs font-normal text-slate-400">WH</span>
+              </>
+            ) : (
+              '—'
+            )}
           </div>
         </div>
       </div>
@@ -409,8 +645,8 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
             </div>
           </div>
 
-          <span className="text-xs text-slate-400 hidden lg:inline whitespace-nowrap">
-            Highlighted rows & cells hold non-zero values · Edit Meeting inline
+          <span className="text-xs text-slate-500 hidden lg:inline whitespace-nowrap">
+            Enter Assigned WH inline · Shortfall = Assigned WH − Total
           </span>
         </div>
 
@@ -448,19 +684,44 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                   <th className={`${stickyThClass} py-2.5 px-2 text-right`}>Inspn.</th>
                   <th className={`${stickyThClass} py-2.5 px-2 text-right`}>Others</th>
                   <th className={`${stickyThClass} py-2.5 px-2 text-right`}>Meeting</th>
-                  <th className={`${stickyThClass} py-2.5 px-3 text-right`}>Total</th>
+                  <th className={`${stickyThClass} py-2.5 px-2.5 text-right`}>Total</th>
+                  <th className={`${stickyThClass} py-2.5 px-2.5 text-right`}>
+                    Assigned WH (Working hours)
+                  </th>
+                  <th className={`${stickyThClass} py-2.5 px-2.5 text-right`}>Shortfall</th>
                   <th className={`${stickyThClass} py-2.5 pl-2 pr-4 text-right`}>Actions</th>
                 </tr>
               </thead>
               <tbody className="text-sm">
                 {filteredItems.map((item) => {
                   const isEditing = editingJobNo === item.jobNumber && editDraft !== null;
-                  const hasData = hasReviewItemData(item);
+                  const effectiveAssignedWh = getEffectiveAssignedWh(item);
+                  const liveShortfall = computeShortfall(effectiveAssignedWh, item.total);
+                  const hasData = hasReviewItemData({ ...item, assignedWh: effectiveAssignedWh });
                   const meetingPopulated = isPresentValue(item.meeting);
+                  const assignedPopulated = effectiveAssignedWh !== null;
+                  const assignedInputValue = Object.prototype.hasOwnProperty.call(
+                    assignedDrafts,
+                    item.jobNumber
+                  )
+                    ? assignedDrafts[item.jobNumber]
+                    : item.assignedWh !== null && item.assignedWh !== undefined
+                    ? String(item.assignedWh)
+                    : '';
 
                   const rowBorderClass = hasData
                     ? 'border-b border-amber-200/80'
                     : 'border-b border-slate-200/70';
+
+                  const editLiveTotal = isEditing
+                    ? (parseFloat(editDraft.expediting) || 0) +
+                      (parseFloat(editDraft.inspection) || 0) +
+                      (parseFloat(editDraft.others) || 0) +
+                      (parseFloat(editDraft.meeting) || 0)
+                    : item.total;
+                  const editLiveShortfall = isEditing
+                    ? computeShortfall(parseOptionalAssignedWh(editDraft.assignedWh), editLiveTotal)
+                    : liveShortfall;
 
                   return (
                     <tr
@@ -568,13 +829,24 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                               className="w-16 h-7 px-1.5 text-right text-xs font-mono border border-blue-300 rounded bg-white tabular-nums"
                             />
                           </td>
-                          <td className="px-3 text-right font-mono font-semibold text-blue-700 tabular-nums border-b border-slate-100">
-                            {fmt(
-                              (parseFloat(editDraft.expediting) || 0) +
-                                (parseFloat(editDraft.inspection) || 0) +
-                                (parseFloat(editDraft.others) || 0) +
-                                (parseFloat(editDraft.meeting) || 0)
-                            )}
+                          <td className="px-2.5 text-right font-mono font-semibold text-blue-700 tabular-nums border-b border-slate-100">
+                            {fmt(editLiveTotal)}
+                          </td>
+                          <td className="px-2 border-b border-slate-100 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              placeholder="—"
+                              value={editDraft.assignedWh}
+                              onChange={(e) =>
+                                setEditDraft({ ...editDraft, assignedWh: e.target.value })
+                              }
+                              className="w-20 h-7 px-1.5 text-right text-xs font-mono border border-blue-300 rounded bg-white tabular-nums"
+                            />
+                          </td>
+                          <td className="px-2.5 text-right tabular-nums border-b border-slate-100">
+                            {renderShortfallBadge(editLiveShortfall)}
                           </td>
                           <td className="pl-2 pr-4 border-b border-slate-100">
                             <div className="flex items-center justify-end gap-1">
@@ -601,37 +873,37 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                         </>
                       ) : (
                         <>
-                          <td className="px-2 text-right tabular-nums border-b border-slate-100">
+                          <td className={`px-2 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.runningOrders)}>
                               {formatDisplayValue(item.runningOrders)}
                             </span>
                           </td>
-                          <td className="px-2 text-right tabular-nums border-b border-slate-100">
+                          <td className={`px-2 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.fd)}>
                               {formatDisplayValue(item.fd)}
                             </span>
                           </td>
-                          <td className="px-2 text-right tabular-nums border-b border-slate-100">
+                          <td className={`px-2 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.ocsDone)}>
                               {formatDisplayValue(item.ocsDone)}
                             </span>
                           </td>
-                          <td className="px-2 text-right tabular-nums border-b border-slate-100">
+                          <td className={`px-2 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.expediting)}>
                               {formatDisplayValue(item.expediting)}
                             </span>
                           </td>
-                          <td className="px-2 text-right tabular-nums border-b border-slate-100">
+                          <td className={`px-2 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.inspection)}>
                               {formatDisplayValue(item.inspection)}
                             </span>
                           </td>
-                          <td className="px-2 text-right tabular-nums border-b border-slate-100">
+                          <td className={`px-2 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.others)}>
                               {formatDisplayValue(item.others)}
                             </span>
                           </td>
-                          <td className="px-2 text-right border-b border-slate-100">
+                          <td className={`px-2 text-right ${rowBorderClass}`}>
                             <input
                               type="number"
                               min="0"
@@ -652,12 +924,42 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                               }`}
                             />
                           </td>
-                          <td className="px-3 text-right tabular-nums border-b border-slate-200/70">
+                          <td className={`px-2.5 text-right tabular-nums ${rowBorderClass}`}>
                             <span className={getValueBadgeClass(item.total, true)}>
                               {formatDisplayValue(item.total)}
                             </span>
                           </td>
-                          <td className="pl-2 pr-4 border-b border-slate-200/70">
+                          <td className={`px-2.5 text-right ${rowBorderClass}`}>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              placeholder="—"
+                              value={assignedInputValue}
+                              onChange={(e) =>
+                                setAssignedDrafts((prev) => ({
+                                  ...prev,
+                                  [item.jobNumber]: e.target.value,
+                                }))
+                              }
+                              onBlur={(e) => handleAssignedWhCommit(item, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  (e.target as HTMLInputElement).blur();
+                                }
+                              }}
+                              aria-label={`Assigned WH (Working hours) for ${item.jobNumber}`}
+                              className={`w-20 h-7 px-2 text-right text-xs font-mono rounded tabular-nums focus:outline-none focus:bg-white focus:border-blue-600 focus:text-slate-950 transition-colors ${
+                                assignedPopulated
+                                  ? 'bg-blue-50/90 border border-blue-400 text-slate-950 font-bold shadow-2xs'
+                                  : 'bg-white hover:bg-white border border-slate-300 text-slate-700 placeholder:text-slate-400'
+                              }`}
+                            />
+                          </td>
+                          <td className={`px-2.5 text-right tabular-nums ${rowBorderClass}`}>
+                            {renderShortfallBadge(liveShortfall)}
+                          </td>
+                          <td className={`pl-2 pr-4 ${rowBorderClass}`}>
                             <div className="flex items-center justify-end gap-1">
                               <button
                                 type="button"
@@ -670,7 +972,7 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                                 title="View source details & formulas"
                               >
                                 <Eye className="w-3.5 h-3.5" />
-                                <span className="hidden lg:inline">Details</span>
+                                <span className="hidden xl:inline">Details</span>
                               </button>
                               <button
                                 type="button"
@@ -730,10 +1032,22 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
                   <td className={`${stickyTfootTdClass} px-2 text-right font-mono tabular-nums`}>
                     {fmt(totals.meeting)}
                   </td>
-                  <td className={`${stickyTfootTdClass} px-3 text-right font-mono tabular-nums`}>
+                  <td className={`${stickyTfootTdClass} px-2.5 text-right font-mono tabular-nums`}>
                     <span className={getValueBadgeClass(totals.total, true)}>
                       {fmt(totals.total)}
                     </span>
+                  </td>
+                  <td className={`${stickyTfootTdClass} px-2.5 text-right font-mono tabular-nums`}>
+                    {totals.hasAnyAssigned ? (
+                      <span className="inline-flex items-center justify-end min-w-[46px] px-2 py-0.5 rounded-md bg-blue-100 border border-blue-300 text-slate-950 font-bold font-mono text-xs">
+                        {fmt(totals.assignedWh)}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
+                  <td className={`${stickyTfootTdClass} px-2.5 text-right font-mono tabular-nums`}>
+                    {renderShortfallBadge(totals.hasAnyAssigned ? totals.shortfall : null)}
                   </td>
                   <td className={`${stickyTfootTdClass} pl-2 pr-4`} />
                 </tr>
@@ -744,38 +1058,56 @@ export const Step3ReviewDownloadView: React.FC<Step3ReviewDownloadViewProps> = (
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="flex items-center justify-between gap-3 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <button
           type="button"
           onClick={onBack}
           className="h-10 px-4 text-sm font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg flex items-center gap-2 transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Change Jobs</span>
+          <span>{hasSourceWorkbooks ? 'Change Jobs' : 'Upload New Files'}</span>
         </button>
 
-        <button
-          type="button"
-          disabled={!canDownload}
-          onClick={handleDownload}
-          className={`h-10 px-5 text-sm font-medium rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap ${
-            canDownload
-              ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
-              : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-          }`}
-        >
-          {isDownloading ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span>Preparing Excel...</span>
-            </>
-          ) : (
-            <>
-              <Download className="w-4 h-4" />
-              <span>Download Excel Statement</span>
-            </>
+        <div className="flex items-center gap-2">
+          {onOpenSaveModal && (
+            <button
+              type="button"
+              disabled={itemsList.length === 0}
+              onClick={onOpenSaveModal}
+              className={`h-10 px-4 text-sm font-medium border rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap ${
+                itemsList.length > 0
+                  ? 'text-slate-800 bg-white hover:bg-slate-50 border-slate-300 cursor-pointer'
+                  : 'text-slate-400 bg-slate-50 border-slate-200 cursor-not-allowed'
+              }`}
+            >
+              <Save className="w-4 h-4 text-slate-600" />
+              <span>Save Project</span>
+            </button>
           )}
-        </button>
+
+          <button
+            type="button"
+            disabled={!canDownload}
+            onClick={handleDownload}
+            className={`h-10 px-5 text-sm font-medium rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap ${
+              canDownload
+                ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
+                : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+            }`}
+          >
+            {isDownloading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Preparing Excel...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" />
+                <span>Download Excel Statement</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Calculation Evidence & Lineage Modal */}

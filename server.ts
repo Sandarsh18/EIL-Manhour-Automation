@@ -363,8 +363,28 @@ app.post('/api/projects/save', (req, res) => {
   if (!name || typeof name !== 'string' || !name.trim()) {
     return res.status(400).json({ success: false, error: 'Project name is required' });
   }
-  const project = ProjectStorage.saveProject(name.trim(), description);
-  res.json({ success: true, data: project });
+  try {
+    const project = ProjectStorage.saveProject(name.trim(), description);
+    res.json({ success: true, data: project });
+  } catch (e: any) {
+    res.status(400).json({ success: false, error: e.message || 'Could not save project snapshot.' });
+  }
+});
+
+app.patch('/api/projects/:id', (req, res) => {
+  const { name } = req.body;
+  if (!name || typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ success: false, error: 'Project name is required' });
+  }
+  try {
+    const updated = ProjectStorage.renameProject(req.params.id, name.trim());
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Project not found' });
+    }
+    res.json({ success: true, data: updated });
+  } catch (e: any) {
+    res.status(400).json({ success: false, error: e.message || 'Could not rename project.' });
+  }
 });
 
 app.post('/api/projects/load/:id', (req, res) => {

@@ -364,6 +364,15 @@ export class ProjectStorage {
       );
       results[jn] = calc;
 
+      const existingAssignedWh =
+        existingReview?.assignedWh !== undefined && existingReview?.assignedWh !== null && !Number.isNaN(Number(existingReview.assignedWh))
+          ? Math.round(Number(existingReview.assignedWh) * 100) / 100
+          : null;
+      const existingShortfall =
+        existingAssignedWh !== null
+          ? Math.round((existingAssignedWh - (Number(calc.total) || 0)) * 100) / 100
+          : null;
+
       // Initialize review item (ready for export by default unless blocked)
       reviewItems[jn] = {
         jobNumber: calc.jobNumber,
@@ -378,6 +387,8 @@ export class ProjectStorage {
         others: calc.others,
         meeting: calc.meeting,
         total: calc.total,
+        assignedWh: existingAssignedWh,
+        shortfall: existingShortfall,
         approvalStatus: calc.status === 'BLOCKED' ? 'BLOCKED' : (existingReview?.approvalStatus || 'APPROVED'),
         warnings: calc.warnings,
         errors: calc.errors,
@@ -427,6 +438,22 @@ export class ProjectStorage {
       others: updated.others,
       meeting: updated.meeting,
     });
+
+    // Normalize custom Assigned WH (preserve blank as null) and compute Shortfall = Assigned WH - Total
+    if ('assignedWh' in updates) {
+      const rawAwh = updates.assignedWh as unknown;
+      if (rawAwh === null || rawAwh === undefined || rawAwh === '') {
+        updated.assignedWh = null;
+      } else {
+        const parsedAwh = Number(rawAwh);
+        updated.assignedWh =
+          !Number.isNaN(parsedAwh) && parsedAwh >= 0 ? Math.round(parsedAwh * 100) / 100 : null;
+      }
+    }
+    updated.shortfall =
+      updated.assignedWh !== null && updated.assignedWh !== undefined && !Number.isNaN(Number(updated.assignedWh))
+        ? Math.round((Number(updated.assignedWh) - (Number(updated.total) || 0)) * 100) / 100
+        : null;
 
     this.reviewItems[jobNumber] = updated;
     this.persistCurrentState();
@@ -654,41 +681,87 @@ export class ProjectStorage {
 
   public static saveProject(name: string, description?: string): SavedProject {
     this.init();
+    const reviewEntries = Object.values(this.reviewItems || {});
+    if (reviewEntries.length === 0) {
+      throw new Error('Open Step 3 (Review & Download) with calculated jobs before saving a project.');
+    }
+
     const projects = this.listProjects();
     const now = new Date().toISOString();
     const projectId = `proj_${Date.now()}`;
 
-    // Snapshot active workbook buffers into isolated per-project directory
-    const projFilesPath = path.join(PROJECT_FILES_DIR, projectId);
-    if (!fs.existsSync(projFilesPath)) {
-      fs.mkdirSync(projFilesPath, { recursive: true });
-    }
-    (['excel1', 'excel2', 'excel3'] as WorkbookType[]).forEach((type) => {
-      const buf = this.getWorkbookBuffer(type);
-      if (buf && this.workbooksState[type]) {
-        fs.writeFileSync(path.join(projFilesPath, `${type}.xlsx`), buf);
-      }
-    });
+    const clonedReviewItems: Record<string, ReviewItem> = JSON.parse(JSON.stringify(this.reviewItems));
+    const reviewJobNumbers = Object.keys(clonedReviewItems);
+    const activeSelectedJobs =
+      this.selectedJobs.length > 0
+        ? this.selectedJobs.filter((jn) => Boolean(clonedReviewItems[jn]))
+        : reviewJobNumbers;
+    const finalSelectedJobs = activeSelectedJobs.length > 0 ? activeSelectedJobs : reviewJobNumbers;
 
+    let totalManhours = 0;
+    let totalAssignedWh = 0;
+    let totalShortfall = 0;
+    let hasAnyAssigned = false;
+
+    for (const item of Object.values(clonedReviewItems)) {
+      totalManhours += Number(item.total) || 0;
+      if (item.assignedWh !== null && item.assignedWh !== undefined && !Number.isNaN(Number(item.assignedWh))) {
+        const awh = Math.round(Number(item.assignedWh) * 100) / 100;
+        const sf = Math.round((awh - (Number(item.total) || 0)) * 100) / 100;
+        item.assignedWh = awh;
+        item.shortfall = sf;
+        totalAssignedWh += awh;
+        totalShortfall += sf;
+        hasAnyAssigned = true;
+      } else {
+        item.assignedWh = null;
+        item.shortfall = null;
+      }
+    }
+
+    // Save ONLY the final Review & Download page snapshot (no raw Step 1 Excel uploads stored)
     const project: SavedProject = {
       id: projectId,
-      name,
-      description: description || '',
+      name: name.trim(),
+      description: description?.trim() || '',
+      savedAt: now,
       createdAt: now,
       updatedAt: now,
-      currentStep: this.currentStep,
+      snapshotType: 'REVIEW_ONLY',
+      currentStep: 3,
       evaluationMonth: this.evaluationMonth,
-      workbooksState: { ...this.workbooksState },
-      mappingsState: this.getMappingsState(),
-      selectedJobs: [...this.selectedJobs],
-      calculations: { ...this.calculations },
-      reviewItems: { ...this.reviewItems },
+      jobCount: reviewJobNumbers.length,
+      totalManhours: Math.round(totalManhours * 100) / 100,
+      totalAssignedWh: hasAnyAssigned ? Math.round(totalAssignedWh * 100) / 100 : null,
+      totalShortfall: hasAnyAssigned ? Math.round(totalShortfall * 100) / 100 : null,
+      workbooksState: { excel1: null, excel2: null, excel3: null },
+      selectedJobs: finalSelectedJobs,
+      reviewItems: clonedReviewItems,
       outputReport: this.outputReport,
     };
 
     projects.unshift(project);
     fs.writeFileSync(PROJECTS_FILE, JSON.stringify(projects, null, 2), 'utf-8');
     return project;
+  }
+
+  public static renameProject(projectId: string, newName: string): SavedProject | null {
+    this.init();
+    const trimmed = typeof newName === 'string' ? newName.trim() : '';
+    if (!trimmed) {
+      throw new Error('Project name cannot be empty.');
+    }
+    const projects = this.listProjects();
+    const idx = projects.findIndex((p) => p.id === projectId);
+    if (idx === -1) return null;
+
+    projects[idx] = {
+      ...projects[idx],
+      name: trimmed,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(PROJECTS_FILE, JSON.stringify(projects, null, 2), 'utf-8');
+    return projects[idx];
   }
 
   public static loadProject(projectId: string): SavedProject | null {
@@ -700,26 +773,55 @@ export class ProjectStorage {
     // Clear previous transient uploads before loading project snapshot
     this.resetAllWorkbooks();
 
-    this.workbooksState = { ...project.workbooksState };
-    if (project.mappingsState) this.mappingsState = project.mappingsState;
-    if (project.currentStep) this.currentStep = project.currentStep;
+    const isReviewOnly = project.snapshotType === 'REVIEW_ONLY';
+    if (!isReviewOnly && project.workbooksState) {
+      this.workbooksState = { ...project.workbooksState };
+    }
+    if (!isReviewOnly && project.mappingsState) {
+      this.mappingsState = project.mappingsState;
+    }
     if (project.evaluationMonth) this.evaluationMonth = project.evaluationMonth;
-    if (project.selectedJobs) this.selectedJobs = project.selectedJobs;
-    if (project.calculations) this.calculations = project.calculations;
-    if (project.reviewItems) this.reviewItems = project.reviewItems;
-    if (project.outputReport) this.outputReport = project.outputReport;
 
-    const projFilesPath = path.join(PROJECT_FILES_DIR, projectId);
-    (['excel1', 'excel2', 'excel3'] as WorkbookType[]).forEach((type) => {
-      const savedFile = path.join(projFilesPath, `${type}.xlsx`);
-      if (fs.existsSync(savedFile)) {
-        const buf = fs.readFileSync(savedFile);
-        this.rawBuffers.set(type, buf);
-        const origName = this.workbooksState[type]?.fileName || `${type}.xlsx`;
-        const uploadName = `${type}_${Date.now()}_${origName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-        fs.writeFileSync(path.join(UPLOADS_DIR, uploadName), buf);
+    if (project.reviewItems) {
+      const cloned: Record<string, ReviewItem> = JSON.parse(JSON.stringify(project.reviewItems));
+      for (const item of Object.values(cloned)) {
+        if (item.assignedWh !== null && item.assignedWh !== undefined && !Number.isNaN(Number(item.assignedWh))) {
+          item.assignedWh = Math.round(Number(item.assignedWh) * 100) / 100;
+          item.shortfall = Math.round((item.assignedWh - (Number(item.total) || 0)) * 100) / 100;
+        } else {
+          item.assignedWh = null;
+          item.shortfall = null;
+        }
       }
-    });
+      this.reviewItems = cloned;
+    }
+
+    const reviewKeys = Object.keys(this.reviewItems);
+    if (project.selectedJobs && project.selectedJobs.length > 0) {
+      this.selectedJobs = [...project.selectedJobs];
+    } else if (reviewKeys.length > 0) {
+      this.selectedJobs = reviewKeys;
+    }
+
+    if (!isReviewOnly && project.calculations) {
+      this.calculations = project.calculations;
+    }
+    if (project.outputReport) this.outputReport = project.outputReport;
+    this.currentStep = isReviewOnly || reviewKeys.length > 0 ? 3 : (project.currentStep || 1);
+
+    if (!isReviewOnly) {
+      const projFilesPath = path.join(PROJECT_FILES_DIR, projectId);
+      (['excel1', 'excel2', 'excel3'] as WorkbookType[]).forEach((type) => {
+        const savedFile = path.join(projFilesPath, `${type}.xlsx`);
+        if (fs.existsSync(savedFile)) {
+          const buf = fs.readFileSync(savedFile);
+          this.rawBuffers.set(type, buf);
+          const origName = this.workbooksState[type]?.fileName || `${type}.xlsx`;
+          const uploadName = `${type}_${Date.now()}_${origName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+          fs.writeFileSync(path.join(UPLOADS_DIR, uploadName), buf);
+        }
+      });
+    }
 
     this.persistCurrentState();
     return project;

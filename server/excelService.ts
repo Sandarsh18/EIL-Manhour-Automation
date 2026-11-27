@@ -2427,7 +2427,7 @@ export class ExcelService {
     const sheet = workbook.addWorksheet(primarySheetName);
 
     // Row 1: Title Banner
-    sheet.mergeCells('A1:K1');
+    sheet.mergeCells('A1:M1');
     const r1 = sheet.getRow(1);
     r1.height = 30;
     const c1 = r1.getCell(1);
@@ -2441,7 +2441,7 @@ export class ExcelService {
     };
 
     // Row 2: Subtitle Banner
-    sheet.mergeCells('A2:K2');
+    sheet.mergeCells('A2:M2');
     const r2 = sheet.getRow(2);
     r2.height = 20;
     const c2 = r2.getCell(1);
@@ -2454,7 +2454,7 @@ export class ExcelService {
       fgColor: { argb: 'FFFFE0B2' }, // Light amber
     };
 
-    // Row 3: Table Header Row (11 Authoritative Columns - without FOI Number)
+    // Row 3: Table Header Row (13 Authoritative Columns: Total, Assigned WH (Working hours), Shortfall, *Others/ Remarks)
     const headers = [
       'S.No',
       'Job No',
@@ -2466,10 +2466,12 @@ export class ExcelService {
       'Others',
       'Meeting',
       'Total',
+      'Assigned WH (Working hours)',
+      'Shortfall',
       '*Others/ Remarks',
     ];
     const r3 = sheet.getRow(3);
-    r3.height = 26;
+    r3.height = 28;
     headers.forEach((h, idx) => {
       const cell = r3.getCell(idx + 1);
       cell.value = h;
@@ -2488,7 +2490,7 @@ export class ExcelService {
       };
     });
 
-    // Column widths (11 columns)
+    // Column widths (13 columns)
     sheet.getColumn(1).width = 8;  // S.No
     sheet.getColumn(2).width = 14; // Job No
     sheet.getColumn(3).width = 18; // Running orders
@@ -2499,7 +2501,9 @@ export class ExcelService {
     sheet.getColumn(8).width = 10; // Others
     sheet.getColumn(9).width = 10; // Meeting
     sheet.getColumn(10).width = 12; // Total
-    sheet.getColumn(11).width = 58; // *Others/ Remarks
+    sheet.getColumn(11).width = 22; // Assigned WH (Working hours)
+    sheet.getColumn(12).width = 14; // Shortfall
+    sheet.getColumn(13).width = 58; // *Others/ Remarks
 
     // Extract existing template remarks from optional Excel 3 ONLY for selected approved jobs
     const inScopeJobSet = new Set(approvedReviewsList.map((r) => normalizeJobNumber(r.jobNumber)));
@@ -2604,8 +2608,39 @@ export class ExcelService {
       totCell.font = { name: 'Calibri', size: 11, bold: true };
       totCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
-      // Col 11: *Others/ Remarks (Short-form non-zero summary + Deduplicated QAP/Review details)
-      const remCell = row.getCell(11);
+      // Col 11: Assigned WH (Working hours) — custom user value or genuinely blank cell
+      const assignedCell = row.getCell(11);
+      const hasAssignedWh =
+        item.assignedWh !== null &&
+        item.assignedWh !== undefined &&
+        !Number.isNaN(Number(item.assignedWh));
+      const assignedWhNum = hasAssignedWh ? Math.round(Number(item.assignedWh) * 100) / 100 : null;
+      assignedCell.value = assignedWhNum;
+      assignedCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
+      // Col 12: Shortfall — Live formula: =IF(ISNUMBER(K{row}),K{row}-J{row},"")
+      const shortfallCell = row.getCell(12);
+      const computedShortfall =
+        assignedWhNum !== null
+          ? Math.round((assignedWhNum - (Number(item.total) || 0)) * 100) / 100
+          : null;
+      shortfallCell.value = {
+        formula: `IF(ISNUMBER(K${curRow}),K${curRow}-J${curRow},"")`,
+        result: computedShortfall !== null ? computedShortfall : '',
+      };
+      shortfallCell.font = {
+        name: 'Calibri',
+        size: 11,
+        bold: computedShortfall !== null,
+        color:
+          computedShortfall !== null && computedShortfall < 0
+            ? { argb: 'FFB91C1C' }
+            : { argb: 'FF0F172A' },
+      };
+      shortfallCell.alignment = { horizontal: 'right', vertical: 'middle' };
+
+      // Col 13: *Others/ Remarks (Short-form non-zero summary + Deduplicated QAP/Review details)
+      const remCell = row.getCell(13);
       const existingTemplateRemark = existingRemarksMap[item.jobNumber] || '';
 
       const fmtShortNum = (val: number): string => {
@@ -2654,6 +2689,10 @@ export class ExcelService {
       }
       if ((Number(item.total) || 0) > 0) {
         summaryParts.push(`Total: ${fmtShortNum(item.total)} MH`);
+      }
+      if (assignedWhNum !== null) {
+        summaryParts.push(`Assigned WH: ${fmtShortNum(assignedWhNum)}`);
+        summaryParts.push(`Shortfall: ${fmtShortNum(computedShortfall ?? 0)}`);
       }
       const shortSummaryLine = summaryParts.join(' | ');
 
@@ -2724,9 +2763,9 @@ export class ExcelService {
       const lineCount = finalRemark ? finalRemark.split('\n').length : 1;
       row.height = Math.max(24, lineCount * 17 + 6);
 
-      // Zebra striping and borders
+      // Zebra striping and borders (13 columns)
       const isEven = curRow % 2 === 0;
-      for (let c = 1; c <= 11; c++) {
+      for (let c = 1; c <= 13; c++) {
         const cell = row.getCell(c);
         cell.border = {
           top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
@@ -2746,7 +2785,7 @@ export class ExcelService {
       curRow++;
     }
 
-    // Insert Leave Row: ['', 'Leave', '', '', '', '', '', '', 8, 8, 'Annual Leave']
+    // Insert Leave Row: ['', 'Leave', '', '', '', '', '', '', 8, 8, null, '', 'Annual Leave']
     const leaveRow = sheet.getRow(curRow);
     leaveRow.height = 22;
     leaveRow.getCell(1).value = '';
@@ -2764,10 +2803,14 @@ export class ExcelService {
     leaveRow.getCell(10).value = { formula: `F${curRow}+G${curRow}+H${curRow}+I${curRow}`, result: 8 };
     leaveRow.getCell(10).font = { name: 'Calibri', size: 11, bold: true };
     leaveRow.getCell(10).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(11).value = 'Annual Leave';
-    leaveRow.getCell(11).alignment = { horizontal: 'left', vertical: 'middle' };
+    leaveRow.getCell(11).value = null;
+    leaveRow.getCell(11).alignment = { horizontal: 'right', vertical: 'middle' };
+    leaveRow.getCell(12).value = '';
+    leaveRow.getCell(12).alignment = { horizontal: 'right', vertical: 'middle' };
+    leaveRow.getCell(13).value = 'Annual Leave';
+    leaveRow.getCell(13).alignment = { horizontal: 'left', vertical: 'middle' };
 
-    for (let c = 1; c <= 11; c++) {
+    for (let c = 1; c <= 13; c++) {
       const cell = leaveRow.getCell(c);
       cell.border = {
         top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
@@ -2785,7 +2828,7 @@ export class ExcelService {
 
     const lastDataRow = curRow - 1; // Includes jobs and leave row
 
-    // Summary TOTAL row summing columns 3 to 10 across all rows (startJobRow to lastDataRow)
+    // Summary TOTAL row summing columns 3 to 12 across all rows (startJobRow to lastDataRow)
     const totRow = sheet.getRow(curRow);
     totRow.height = 26;
     totRow.getCell(1).value = '';
@@ -2793,18 +2836,18 @@ export class ExcelService {
     totRow.getCell(2).font = { name: 'Calibri', size: 11, bold: true };
     totRow.getCell(2).alignment = { horizontal: 'center', vertical: 'middle' };
 
-    for (let c = 3; c <= 10; c++) {
-      const colLetter = String.fromCharCode(64 + c); // 3->C, 4->D, 5->E, 6->F, 7->G, 8->H, 9->I, 10->J
+    for (let c = 3; c <= 12; c++) {
+      const colLetter = String.fromCharCode(64 + c); // 3->C .. 10->J, 11->K, 12->L
       const cell = totRow.getCell(c);
       cell.value = { formula: `SUM(${colLetter}${startJobRow}:${colLetter}${lastDataRow})` };
       cell.font = { name: 'Calibri', size: 11, bold: true };
       cell.alignment = { horizontal: 'right', vertical: 'middle' };
     }
     const totalApprovedManhours = approvedReviewsList.reduce((sum, item) => sum + (item.total || 0), 0) + 8; // Including 8h leave
-    totRow.getCell(11).value = `Total Verified: ${Math.round(totalApprovedManhours * 100) / 100} MH across ${approvedReviewsList.length} approved jobs + Leave`;
-    totRow.getCell(11).font = { name: 'Calibri', size: 10, italic: true, bold: true };
+    totRow.getCell(13).value = `Total Verified: ${Math.round(totalApprovedManhours * 100) / 100} MH across ${approvedReviewsList.length} approved jobs + Leave`;
+    totRow.getCell(13).font = { name: 'Calibri', size: 10, italic: true, bold: true };
 
-    for (let c = 1; c <= 11; c++) {
+    for (let c = 1; c <= 13; c++) {
       const cell = totRow.getCell(c);
       cell.fill = {
         type: 'pattern',
@@ -2829,7 +2872,7 @@ export class ExcelService {
       '2. Expediting and preparation of expediting report: 2 hours / order (Running Orders + OCS Done).',
       '3. Expediting visit / Attending meeting with project / Client: At actual.',
       '4. Review of ITP for Bulk items under package order / QAP Review: 1 hour/day review in active cycle (decimal preserved).',
-      '5. Total Manhours = Expediting + Inspection + Others (QAP) + Meetings.',
+      '5. Total Manhours = Expediting + Inspection + Others (QAP) + Meetings. Shortfall = Assigned WH (Working hours) - Total.',
     ];
     guidelines.forEach((g, gIdx) => {
       const r = sheet.getRow(curRow + 1 + gIdx);
@@ -2853,8 +2896,10 @@ export class ExcelService {
       { header: 'Others (MH)', key: 'col9', width: 18 },
       { header: 'Meeting (MH)', key: 'col10', width: 18 },
       { header: 'Total (MH)', key: 'col11', width: 18 },
-      { header: 'Approval Status', key: 'col12', width: 18 },
-      { header: 'Auditor Notes & Justification', key: 'col13', width: 50 },
+      { header: 'Assigned WH (Working hours)', key: 'col12', width: 24 },
+      { header: 'Shortfall', key: 'col13', width: 16 },
+      { header: 'Approval Status', key: 'col14', width: 18 },
+      { header: 'Auditor Notes & Justification', key: 'col15', width: 50 },
     ];
 
     summarySheet.addRow(['System Generated By', 'EIL Manhour Automation & Audit Platform']);
@@ -2862,8 +2907,8 @@ export class ExcelService {
     summarySheet.addRow(['Audit Generation Timestamp', new Date().toISOString()]);
     summarySheet.addRow(['Total In-Scope Jobs Exported', updatedRows]);
     summarySheet.addRow(['Total Auditor Overrides', approvedReviewsList.filter((r) => r.isOverridden).length]);
-    summarySheet.addRow(['Formula Integrity Status', 'PASS (Exp + Inspn + Others + Meeting)']);
-    summarySheet.addRow(['Template Version', 'EIL-REV-2026.4 Authoritative Master (11 Columns)']);
+    summarySheet.addRow(['Formula Integrity Status', 'PASS (Exp + Inspn + Others + Meeting; Shortfall = Assigned WH - Total)']);
+    summarySheet.addRow(['Template Version', 'EIL-REV-2026.5 Authoritative Master (13 Columns)']);
 
     summarySheet.getRow(1).font = { bold: true };
 
@@ -2881,6 +2926,8 @@ export class ExcelService {
       'Others (MH)',
       'Meeting (MH)',
       'Total (MH)',
+      'Assigned WH (Working hours)',
+      'Shortfall',
       'Approval Status',
       'Auditor Notes & Justification',
     ]);
@@ -2888,6 +2935,14 @@ export class ExcelService {
 
     let auditSNo = 1;
     for (const item of approvedReviewsList) {
+      const hasAssigned =
+        item.assignedWh !== null &&
+        item.assignedWh !== undefined &&
+        !Number.isNaN(Number(item.assignedWh));
+      const assignedVal = hasAssigned ? Math.round(Number(item.assignedWh) * 100) / 100 : '';
+      const shortfallVal = hasAssigned
+        ? Math.round((Number(item.assignedWh) - (Number(item.total) || 0)) * 100) / 100
+        : '';
       const note = item.isOverridden 
         ? `[OVERRIDDEN] ${item.auditNotes || ''}`
         : `Audited: ${item.sourceOrdersExcel1?.length || 0} orders, ${item.sourceCallsExcel2?.length || 0} calls`;
@@ -2903,6 +2958,8 @@ export class ExcelService {
         item.others,
         item.meeting,
         item.total,
+        assignedVal,
+        shortfallVal,
         item.approvalStatus,
         note,
       ]);

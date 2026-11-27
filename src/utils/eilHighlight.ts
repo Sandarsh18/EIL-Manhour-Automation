@@ -99,7 +99,14 @@ export function hasReviewItemData(item: {
   others?: unknown;
   meeting?: unknown;
   total?: unknown;
+  assignedWh?: unknown;
 }): boolean {
+  const hasAssigned =
+    item.assignedWh !== null &&
+    item.assignedWh !== undefined &&
+    String(item.assignedWh).trim() !== '' &&
+    !Number.isNaN(Number(item.assignedWh));
+
   return (
     isPresentValue(item.runningOrders) ||
     isPresentValue(item.fd) ||
@@ -108,7 +115,8 @@ export function hasReviewItemData(item: {
     isPresentValue(item.inspection) ||
     isPresentValue(item.others) ||
     isPresentValue(item.meeting) ||
-    isPresentValue(item.total)
+    isPresentValue(item.total) ||
+    hasAssigned
   );
 }
 

@@ -256,6 +256,8 @@ export interface ReviewItem {
   others: number;
   meeting: number;
   total: number;
+  assignedWh?: number | null;
+  shortfall?: number | null;
   approvalStatus: 'PENDING' | 'APPROVED' | 'BLOCKED' | 'FLAGGED';
   warnings: string[];
   errors: string[];
@@ -349,10 +351,16 @@ export interface SavedProject {
   id: string;
   name: string;
   description?: string;
+  savedAt?: string;
   createdAt: string;
   updatedAt: string;
+  snapshotType?: 'REVIEW_ONLY' | 'FULL';
   currentStep: number;
   evaluationMonth: string; // YYYY-MM
+  jobCount?: number;
+  totalManhours?: number;
+  totalAssignedWh?: number | null;
+  totalShortfall?: number | null;
   workbooksState: WorkbooksState;
   mappingsState?: MappingsState;
   selectedJobs?: string[];

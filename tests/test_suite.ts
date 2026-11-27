@@ -632,7 +632,7 @@ async function testExcel3Generation() {
   const mainSheet = verifyWb.worksheets[0];
   assert(mainSheet !== undefined, 'Point 20: Main output worksheet exists');
 
-  // Verify headers: 11 columns (FOI Number column removed)
+  // Verify headers: 13 columns (FOI Number omitted, Assigned WH + Shortfall added beside Total)
   const headerRow = mainSheet.getRow(3);
   assertEqual(headerRow.getCell(1).value, 'S.No', 'Point 18: Col 1 is S.No');
   assertEqual(headerRow.getCell(2).value, 'Job No', 'Point 18: Col 2 is Job No');
@@ -644,8 +644,10 @@ async function testExcel3Generation() {
   assertEqual(headerRow.getCell(8).value, 'Others', 'Col 8 is Others');
   assertEqual(headerRow.getCell(9).value, 'Meeting', 'Col 9 is Meeting');
   assertEqual(headerRow.getCell(10).value, 'Total', 'Col 10 is Total');
-  assertEqual(headerRow.getCell(11).value, '*Others/ Remarks', 'Point 10: Col 11 is *Others/ Remarks');
-  assertEqual(headerRow.getCell(12).value, null, 'Output sheet has 11 columns total (no trailing Col 12)');
+  assertEqual(headerRow.getCell(11).value, 'Assigned WH (Working hours)', 'Col 11 is Assigned WH (Working hours)');
+  assertEqual(headerRow.getCell(12).value, 'Shortfall', 'Col 12 is Shortfall');
+  assertEqual(headerRow.getCell(13).value, '*Others/ Remarks', 'Point 10: Col 13 is *Others/ Remarks');
+  assertEqual(headerRow.getCell(14).value, null, 'Output sheet has 13 columns total (no trailing Col 14)');
 
   // Check row 4 (B269)
   const r4 = mainSheet.getRow(4);
@@ -656,15 +658,22 @@ async function testExcel3Generation() {
   assertEqual(r4.getCell(8).value, 1.5, 'Row 4 Others is 1.5');
   const r4Formula = (r4.getCell(10).value as any)?.formula;
   assertEqual(r4Formula, 'F4+G4+H4+I4', 'Point 17: Row 4 Total has live formula =F4+G4+H4+I4');
+  assertEqual(r4.getCell(11).value, null, 'Row 4 Assigned WH is blank when unassigned');
+  assertEqual(
+    (r4.getCell(12).value as any)?.formula,
+    'IF(ISNUMBER(K4),K4-J4,"")',
+    'Row 4 Shortfall has live formula =IF(ISNUMBER(K4),K4-J4,"")'
+  );
+  assertEqual((r4.getCell(12).value as any)?.result ?? '', '', 'Row 4 Shortfall result is blank when Assigned WH is blank');
 
-  // Check Column 11 (*Others/ Remarks) for B269: Short-form non-zero summary + merged QAP/Review lines
-  const r4Remarks = String(r4.getCell(11).value ?? '');
+  // Check Column 13 (*Others/ Remarks) for B269: Short-form non-zero summary + merged QAP/Review lines
+  const r4Remarks = String(r4.getCell(13).value ?? '');
   const r4RemarksLines = r4Remarks.split('\n');
 
   assertEqual(
     r4RemarksLines.length,
     3,
-    'Point 10: 1 short-form non-zero summary line + 2 merged Others lines appear in Column 11'
+    'Point 10: 1 short-form non-zero summary line + 2 merged Others lines appear in Column 13'
   );
   assertEqual(
     r4RemarksLines[0],
@@ -687,19 +696,19 @@ async function testExcel3Generation() {
   );
 
   // Check text wrap and dynamic row height on Row 4
-  assert(r4.getCell(11).alignment?.wrapText === true, 'Point 20: Cell 11 has wrapText enabled');
+  assert(r4.getCell(13).alignment?.wrapText === true, 'Point 20: Cell 13 has wrapText enabled');
   assert((r4.height ?? 0) >= 35, `Point 20: Row 4 height is dynamically adjusted (height: ${r4.height})`);
 
-  // Check Column 11 width
-  const col11 = mainSheet.getColumn(11);
-  assert((col11.width ?? 0) >= 50, `Point 20: Column 11 width is expanded (width: ${col11.width})`);
+  // Check Column 13 width
+  const col13 = mainSheet.getColumn(13);
+  assert((col13.width ?? 0) >= 50, `Point 20: Column 13 width is expanded (width: ${col13.width})`);
 
   // Check row 5 (G660 - Inspection + Meeting, no Others calls -> concise non-zero summary only, no call boilerplate)
   const r5 = mainSheet.getRow(5);
   assertEqual(r5.getCell(1).value, 2, 'Row 5 S.No is 2');
   assertEqual(r5.getCell(2).value, 'G660', 'Row 5 Job No is G660');
   assertEqual(
-    String(r5.getCell(11).value ?? ''),
+    String(r5.getCell(13).value ?? ''),
     'Inspn: 16 MH | Mtg: 2 MH | Total: 18 MH',
     'Point 11: Row 5 G660 shows only non-zero short summary without zero fields or inspection call boilerplate'
   );
@@ -708,13 +717,15 @@ async function testExcel3Generation() {
   const r6 = mainSheet.getRow(6);
   assertEqual(r6.getCell(2).value, 'Leave', 'Point 19: Row 6 is Leave row');
   assertEqual(r6.getCell(9).value, 8, 'Point 19: Row 6 Meeting (Leave) is 8');
-  assertEqual(r6.getCell(11).value, 'Annual Leave', 'Point 19: Row 6 Remarks is Annual Leave');
+  assertEqual(r6.getCell(13).value, 'Annual Leave', 'Point 19: Row 6 Remarks is Annual Leave');
 
   // Check row 7 (TOTAL row)
   const r7 = mainSheet.getRow(7);
   assertEqual(r7.getCell(2).value, 'TOTAL', 'Point 19: Row 7 is TOTAL row');
   const sumExpFormula = (r7.getCell(6).value as any)?.formula;
   assertEqual(sumExpFormula, 'SUM(F4:F6)', 'Point 19: TOTAL row has live formula SUM(F4:F6) summing jobs + Leave');
+  assertEqual((r7.getCell(11).value as any)?.formula, 'SUM(K4:K6)', 'TOTAL row sums Assigned WH column K');
+  assertEqual((r7.getCell(12).value as any)?.formula, 'SUM(L4:L6)', 'TOTAL row sums Shortfall column L');
 
   // Check EIL_Audit_Trail sheet
   const auditSheet = verifyWb.getWorksheet('EIL_Audit_Trail');
@@ -722,10 +733,12 @@ async function testExcel3Generation() {
   const auditHeaderValues: string[] = [];
   auditSheet!.getRow(10).eachCell((cell) => auditHeaderValues.push(String(cell.value ?? '')));
   assert(!auditHeaderValues.includes('FOI Number'), 'Audit sheet omits FOI Number column');
+  assert(auditHeaderValues.includes('Assigned WH (Working hours)'), 'Audit sheet includes Assigned WH column');
+  assert(auditHeaderValues.includes('Shortfall'), 'Audit sheet includes Shortfall column');
 }
 
-function testStorageLifecycle() {
-  console.log('\n[4] Storage Empty Startup, Workbook Replacement & Saved Projects:');
+async function testStorageLifecycle() {
+  console.log('\n[4] Storage Empty Startup, Workbook Replacement & Review-Only Saved Projects:');
   ProjectStorage.init();
   const initialWb = ProjectStorage.getWorkbooksState();
   assertEqual(initialWb.excel1, null, 'Startup: excel1 is null');
@@ -748,14 +761,52 @@ function testStorageLifecycle() {
   assertEqual(ProjectStorage.getWorkbooksState().excel1?.fileName, 'replacement.xlsx', 'Replace: active state reflects replacement.xlsx');
   assertEqual(mB.sheets[0].rowCount, 2, 'Replace: replacement.xlsx rowCount is 2');
 
-  const saved = ProjectStorage.saveProject('Regression Snapshot', 'Snapshot check');
+  // Guard: saving before Step 3 review items exist throws cleanly
+  let threwBeforeStep3 = false;
+  try {
+    ProjectStorage.saveProject('Too Early');
+  } catch {
+    threwBeforeStep3 = true;
+  }
+  assert(threwBeforeStep3, 'Review-Only Save: Rejects saving before Step 3 review items are calculated');
+
+  // Run analysis for B200 & B201 and set Assigned WH on B200 (Assigned 10 vs Total 2 -> Shortfall 8)
+  ProjectStorage.runRuleAnalysis(['B200', 'B201']);
+  const updatedB200 = ProjectStorage.updateReviewItem('B200', { assignedWh: 10 });
+  assertEqual(updatedB200.assignedWh, 10, 'Assigned WH: Stored 10 on B200');
+  assertEqual(updatedB200.shortfall, 8, 'Shortfall: B200 computes Assigned WH (10) - Total (2) = 8');
+
+  const reviewB201 = ProjectStorage.getReviewItems()['B201'];
+  assertEqual(reviewB201.assignedWh, null, 'Assigned WH: B201 stays null when unassigned');
+  assertEqual(reviewB201.shortfall, null, 'Shortfall: B201 stays null when Assigned WH is blank');
+
+  // Save Review-Only Snapshot (captures final review page + date + name, NOT raw Step 1 files)
+  const saved = ProjectStorage.saveProject('Nov Review Draft', 'Final table snapshot');
+  assertEqual(saved.snapshotType, 'REVIEW_ONLY', 'Review-Only Save: snapshotType is REVIEW_ONLY');
+  assertEqual(saved.currentStep, 3, 'Review-Only Save: currentStep is 3');
+  assert(Boolean(saved.savedAt), 'Review-Only Save: savedAt date is recorded');
+  assertEqual(saved.workbooksState.excel1, null, 'Review-Only Save: raw Step 1 workbook is NOT stored');
+  assertEqual(saved.totalAssignedWh, 10, 'Review-Only Save: totalAssignedWh summarized cleanly');
+  assertEqual(saved.totalShortfall, 8, 'Review-Only Save: totalShortfall summarized cleanly');
+
+  // Rename Saved Project anytime
+  const renamed = ProjectStorage.renameProject(saved.id, 'Nov Review Final v2');
+  assert(renamed !== null, 'Rename Project: returns updated snapshot');
+  assertEqual(renamed?.name, 'Nov Review Final v2', 'Rename Project: updated name persisted');
+
+  // Reset workspace and reload snapshot -> opens straight to Step 3 with Assigned WH & Shortfall intact and downloadable Excel
   ProjectStorage.resetAllWorkbooks();
   assertEqual(ProjectStorage.getWorkbooksState().excel1, null, 'Reset: excel1 cleared after resetAllWorkbooks');
 
   const restored = ProjectStorage.loadProject(saved.id);
-  assert(restored !== null, 'Saved Project: loadProject restores saved snapshot after reset');
-  assertEqual(ProjectStorage.getWorkbooksState().excel1?.fileName, 'replacement.xlsx', 'Saved Project: restored excel1 metadata');
-  assert(ProjectStorage.getWorkbookBuffer('excel1') !== null, 'Saved Project: restored excel1 buffer from project snapshot');
+  assert(restored !== null, 'Saved Project: loadProject restores review-only snapshot after reset');
+  assertEqual(restored?.name, 'Nov Review Final v2', 'Saved Project: loaded snapshot reflects renamed title');
+  assertEqual(ProjectStorage.getWorkbooksState().excel1, null, 'Saved Project: Step 1 uploads remain empty (review-only)');
+  assertEqual(ProjectStorage.getReviewItems()['B200']?.assignedWh, 10, 'Saved Project: B200 Assigned WH restored');
+  assertEqual(ProjectStorage.getReviewItems()['B200']?.shortfall, 8, 'Saved Project: B200 Shortfall restored');
+
+  const generatedFromSnapshot = await ProjectStorage.generateOutput();
+  assertEqual(generatedFromSnapshot.report.status, 'PASS', 'Saved Project: generates downloadable Excel standalone without Step 1 workbooks');
 
   // Clean up test data
   ProjectStorage.deleteProject(saved.id);
@@ -1276,12 +1327,12 @@ async function testFormulaAuditHardening() {
   const calcA202 = ExcelService.analyzeJob('A202', '2026-11', [], emptyM1, rows2, emptyM2, [], emptyM3, 0);
   assertEqual(calcA202.others, 1, 'Audit Fix 3: Non-date QAP "Yes" with Nov QAP Approval Date is included (Others = 1)');
 
-  // 8c. Excel Output *Others/ Remarks: populated job, OCS-date job, and all-zero empty job
+  // 8c. Excel Output Assigned WH, Shortfall formula, and *Others/ Remarks (Col 13)
   const calcZero = ExcelService.analyzeJob('A999', '2026-11', [], emptyM1, [], emptyM2, [], emptyM3, 0);
   const reviewsMap: Record<string, any> = {
-    A101: { ...calcA101, approvalStatus: 'APPROVED' },
-    A102: { ...calcA102, approvalStatus: 'APPROVED' },
-    A999: { ...calcZero, approvalStatus: 'APPROVED' },
+    A101: { ...calcA101, assignedWh: 10, approvalStatus: 'APPROVED' },
+    A102: { ...calcA102, assignedWh: null, approvalStatus: 'APPROVED' },
+    A999: { ...calcZero, assignedWh: null, approvalStatus: 'APPROVED' },
   };
 
   const outRes = await ExcelService.generateOutputWorkbook(null, null, reviewsMap, '2026-11');
@@ -1289,28 +1340,31 @@ async function testFormulaAuditHardening() {
   await wbVerify.xlsx.load(Buffer.from(outRes.buffer) as any);
   const ws = wbVerify.worksheets[0];
 
+  assertEqual(ws.getRow(4).getCell(11).value, 10, 'Excel Export: A101 Assigned WH = 10 in Col 11');
+  assertEqual((ws.getRow(4).getCell(12).value as any)?.formula, 'IF(ISNUMBER(K4),K4-J4,"")', 'Excel Export: A101 Shortfall formula in Col 12');
+  assertEqual((ws.getRow(4).getCell(12).value as any)?.result, 8, 'Excel Export: A101 Shortfall cached result = 10 - 2 = 8');
   assertEqual(
-    String(ws.getRow(4).getCell(11).value ?? ''),
-    'RO: 1 | FD: 2 | Exp: 2 MH | Total: 2 MH',
-    'Remarks Summary: A101 outputs exact non-zero RO, FD, Exp, Total without empty fields'
+    String(ws.getRow(4).getCell(13).value ?? ''),
+    'RO: 1 | FD: 2 | Exp: 2 MH | Total: 2 MH | Assigned WH: 10 | Shortfall: 8',
+    'Remarks Summary: A101 outputs exact non-zero RO, FD, Exp, Total, Assigned WH & Shortfall'
   );
+  assertEqual(ws.getRow(5).getCell(11).value, null, 'Excel Export: A102 unassigned Assigned WH is blank');
+  assertEqual((ws.getRow(5).getCell(12).value as any)?.result ?? '', '', 'Excel Export: A102 unassigned Shortfall is blank');
   assertEqual(
-    String(ws.getRow(5).getCell(11).value ?? ''),
+    String(ws.getRow(5).getCell(13).value ?? ''),
     'OCS: 2 (2026-11-14, 2026-11-20) | Exp: 4 MH | Total: 4 MH',
     'Remarks Summary: A102 includes eligible OCS dates in normalized short form'
   );
   assertEqual(
-    String(ws.getRow(6).getCell(11).value ?? ''),
+    String(ws.getRow(6).getCell(13).value ?? ''),
     '',
     'Remarks Summary: All-zero job A999 leaves *Others/ Remarks completely blank'
   );
 }
 
 testExcel3Generation()
-  .then(() => {
-    testStorageLifecycle();
-    return testTimezoneAndStrictSelection();
-  })
+  .then(() => testStorageLifecycle())
+  .then(() => testTimezoneAndStrictSelection())
   .then(() => testOptionalExcel3AndFullExcel2Discovery())
   .then(() => testExcel2DataFetchingAccuracy())
   .then(() => testFormulaAuditHardening())

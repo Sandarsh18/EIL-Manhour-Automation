@@ -438,6 +438,22 @@ export const EilApi = {
     );
   },
 
+  async renameProject(id: string, name: string): Promise<SavedProject> {
+    return withFallback(
+      () =>
+        apiRequest<SavedProject>(`/api/projects/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name }),
+        }),
+      async () => {
+        const updated = await LocalEilEngine.renameProject(id, name);
+        if (!updated) throw new Error('Project not found');
+        return updated;
+      }
+    );
+  },
+
   async loadProject(id: string): Promise<SavedProject> {
     return withFallback(
       () => apiRequest<SavedProject>(`/api/projects/load/${id}`, { method: 'POST' }),

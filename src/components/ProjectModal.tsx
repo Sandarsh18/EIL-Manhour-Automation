@@ -1,25 +1,78 @@
-import React, { useState } from 'react';
-import { X, Save, FolderOpen, Trash2, Calendar, Check, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Save, FolderOpen, Trash2, Check, AlertCircle, Pencil } from 'lucide-react';
 import { SavedProject } from '../types/eil.ts';
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatMonthShort(ym?: string): string {
+  if (!ym) return '';
+  const m = ym.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return ym;
+  const idx = parseInt(m[2], 10) - 1;
+  return `${MONTH_NAMES[idx] || m[2]} ${m[1]}`;
+}
+
+function formatSavedDate(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString(undefined, {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function fmtNum(val: number): string {
+  const rounded = Math.round((Number(val) || 0) * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
+}
 
 interface SaveModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (name: string, description: string) => Promise<void>;
+  evaluationMonth: string;
+  jobCount: number;
+  totalManhours: number;
+  hasReviewData: boolean;
 }
 
-export const SaveProjectModal: React.FC<SaveModalProps> = ({ isOpen, onClose, onSave }) => {
+export const SaveProjectModal: React.FC<SaveModalProps> = ({
+  isOpen,
+  onClose,
+  onSave,
+  evaluationMonth,
+  jobCount,
+  totalManhours,
+  hasReviewData,
+}) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const todayLabel = formatSavedDate(new Date().toISOString());
+
+  useEffect(() => {
+    if (isOpen) {
+      const monthLabel = formatMonthShort(evaluationMonth) || evaluationMonth;
+      setName(`EIL Review — ${monthLabel}`);
+      setDescription('');
+      setError(null);
+    }
+  }, [isOpen, evaluationMonth]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasReviewData) {
+      setError('Calculate and open Step 3 (Review & Download) before saving a project.');
+      return;
+    }
     if (!name.trim()) {
-      setError('Please provide a project name.');
+      setError('Please enter a project name.');
       return;
     }
     try {
@@ -37,28 +90,57 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({ isOpen, onClose, on
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+      <div className="bg-white rounded-xl shadow-xl border border-slate-200 w-full max-w-md overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
-            <Save className="w-4 h-4 text-emerald-600" />
-            Save EIL Project Snapshot
+          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+            <Save className="w-4 h-4 text-blue-700" />
+            <span>Save Final Review Snapshot</span>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-700 cursor-pointer"
+            aria-label="Close"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          {!hasReviewData && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                Only the finalized Step 3 (Review &amp; Download) table is saved. Select jobs and
+                calculate manhours first to save a snapshot.
+              </span>
+            </div>
+          )}
+
           {error && (
-            <div className="p-2.5 bg-rose-50 border border-rose-200 rounded text-xs text-rose-700 flex items-center gap-1.5">
+            <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-center gap-1.5">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-              {error}
+              <span>{error}</span>
+            </div>
+          )}
+
+          {hasReviewData && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 tabular-nums pb-1 border-b border-slate-100">
+              <span>Date: {todayLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatMonthShort(evaluationMonth)}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {jobCount} job{jobCount === 1 ? '' : 's'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono font-medium text-slate-700">{fmtNum(totalManhours)} MH</span>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
+            <label htmlFor="project-name-input" className="block text-xs font-semibold text-slate-700 mb-1">
               Project Name <span className="text-rose-500">*</span>
             </label>
             <input
@@ -66,23 +148,28 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({ isOpen, onClose, on
               id="project-name-input"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. IOCL Panipat Refinery Audit - Aug 2026"
-              className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+              disabled={!hasReviewData}
+              placeholder="e.g. IOCL Panipat Review — Nov 2026"
+              className="w-full text-sm px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none disabled:bg-slate-50 disabled:text-slate-400"
               autoFocus
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Saves the Review &amp; Download table (including Assigned WH and Shortfall) with today&apos;s date. You can rename it anytime later.
+            </p>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Description / Audit Notes (Optional)
+            <label htmlFor="project-desc-input" className="block text-xs font-semibold text-slate-700 mb-1">
+              Notes (Optional)
             </label>
             <textarea
               id="project-desc-input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Notes on evaluation cycle, contractor details, or revisions..."
-              rows={3}
-              className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none"
+              disabled={!hasReviewData}
+              placeholder="Optional note about this monthly review..."
+              rows={2}
+              className="w-full text-xs px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600 outline-none resize-none disabled:bg-slate-50 disabled:text-slate-400"
             />
           </div>
 
@@ -90,18 +177,18 @@ export const SaveProjectModal: React.FC<SaveModalProps> = ({ isOpen, onClose, on
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-md transition"
+              className="px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               id="confirm-save-project-btn"
-              disabled={isSaving}
-              className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition flex items-center gap-1.5 disabled:opacity-50 shadow-xs"
+              disabled={isSaving || !hasReviewData}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              {isSaving ? 'Saving...' : 'Save Project'}
+              <span>{isSaving ? 'Saving...' : 'Save Review'}</span>
             </button>
           </div>
         </form>
@@ -115,6 +202,7 @@ interface LoadModalProps {
   onClose: () => void;
   projects: SavedProject[];
   onLoad: (id: string) => Promise<void>;
+  onRename: (id: string, newName: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
 
@@ -123,9 +211,13 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
   onClose,
   projects,
   onLoad,
+  onRename,
   onDelete,
 }) => {
   const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [savingRename, setSavingRename] = useState(false);
 
   if (!isOpen) return null;
 
@@ -139,73 +231,173 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
     }
   };
 
+  const startRename = (proj: SavedProject) => {
+    setRenamingId(proj.id);
+    setRenameDraft(proj.name);
+  };
+
+  const cancelRename = () => {
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  const commitRename = async (proj: SavedProject) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    if (trimmed === proj.name) {
+      cancelRename();
+      return;
+    }
+    setSavingRename(true);
+    try {
+      await onRename(proj.id, trimmed);
+      cancelRename();
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+      <div className="bg-white rounded-xl shadow-xl border border-slate-200 w-full max-w-2xl max-h-[80vh] flex flex-col overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-2 text-slate-800 font-bold text-sm">
-            <FolderOpen className="w-4 h-4 text-amber-500" />
-            Open Saved EIL Project
+          <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+            <FolderOpen className="w-4 h-4 text-blue-700" />
+            <span>Saved Review Projects</span>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-slate-700">
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-700 cursor-pointer"
+            aria-label="Close"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 flex-1 overflow-y-auto">
           {projects.length === 0 ? (
-            <div className="text-center py-12 text-slate-400 text-xs">
-              No saved projects found. Save your current session to resume later.
+            <div className="text-center py-12 text-slate-500 text-xs">
+              No saved review snapshots yet. Save from Step 3 (Review &amp; Download) to access it here anytime.
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
               {projects.map((proj) => {
-                const uploadedCount = [
-                  proj.workbooksState?.excel1,
-                  proj.workbooksState?.excel2,
-                  proj.workbooksState?.excel3,
-                ].filter(Boolean).length;
+                const isRenaming = renamingId === proj.id;
+                const jobCount =
+                  proj.jobCount ?? Object.keys(proj.reviewItems || {}).length;
+                const totalMh =
+                  proj.totalManhours ??
+                  Object.values(proj.reviewItems || {}).reduce<number>(
+                    (sum, item: any) => sum + (Number(item?.total) || 0),
+                    0
+                  );
+                const savedDateText = formatSavedDate(proj.savedAt || proj.createdAt || proj.updatedAt);
 
                 return (
                   <div
                     key={proj.id}
-                    className="p-3.5 border border-slate-200 rounded-lg hover:border-blue-300 hover:bg-slate-50/60 transition flex items-center justify-between gap-4"
+                    className="p-4 bg-white hover:bg-slate-50/70 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <h4 className="text-xs font-bold text-slate-900 truncate">{proj.name}</h4>
-                        <span className="px-1.5 py-0.2 text-[10px] bg-slate-100 text-slate-600 rounded border border-slate-200">
-                          Step {proj.currentStep || 1}
-                        </span>
-                        <span className="px-1.5 py-0.2 text-[10px] bg-blue-50 text-blue-700 rounded border border-blue-200">
-                          {uploadedCount}/3 workbooks
-                        </span>
-                      </div>
-                      {proj.description && (
-                        <p className="text-[11px] text-slate-500 mt-1 line-clamp-1">{proj.description}</p>
+                      {isRenaming ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitRename(proj);
+                              if (e.key === 'Escape') cancelRename();
+                            }}
+                            aria-label={`Rename ${proj.name}`}
+                            className="flex-1 min-w-0 h-8 px-2.5 text-sm font-medium text-slate-900 bg-white border border-blue-500 rounded-md focus:outline-none"
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            disabled={savingRename || !renameDraft.trim()}
+                            onClick={() => commitRename(proj)}
+                            className="h-8 px-2.5 text-xs font-medium bg-blue-700 hover:bg-blue-800 text-white rounded-md flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Save</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={cancelRename}
+                            className="h-8 w-8 flex items-center justify-center text-slate-500 hover:bg-slate-100 rounded-md cursor-pointer"
+                            title="Cancel rename"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <h4 className="text-sm font-semibold text-slate-950 truncate">
+                            {proj.name}
+                          </h4>
+                          <button
+                            type="button"
+                            onClick={() => startRename(proj)}
+                            className="p-1 text-slate-400 hover:text-blue-700 hover:bg-blue-50 rounded transition-colors cursor-pointer shrink-0"
+                            title="Rename project"
+                            aria-label={`Rename ${proj.name}`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       )}
-                      <div className="text-[10px] text-slate-400 mt-1.5 flex items-center gap-3">
-                        <span className="flex items-center gap-1">
-                          <Calendar className="w-3 h-3 text-slate-400" />
-                          Eval Month: {proj.evaluationMonth || '2026-08'}
+
+                      {proj.description && (
+                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">
+                          {proj.description}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1.5 tabular-nums">
+                        <span>Saved {savedDateText}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatMonthShort(proj.evaluationMonth)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {jobCount} job{jobCount === 1 ? '' : 's'}
                         </span>
-                        <span>•</span>
-                        <span>Saved: {new Date(proj.updatedAt).toLocaleString()}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono font-medium text-slate-700">
+                          {fmtNum(totalMh)} MH
+                        </span>
+                        {proj.totalShortfall !== null && proj.totalShortfall !== undefined && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={`font-mono font-medium ${
+                                proj.totalShortfall < 0 ? 'text-rose-700' : 'text-amber-800'
+                              }`}
+                            >
+                              Shortfall {fmtNum(proj.totalShortfall)} WH
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
                       <button
+                        type="button"
                         onClick={() => handleLoad(proj.id)}
-                        disabled={loadingId === proj.id}
-                        className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-md transition shadow-2xs"
+                        disabled={loadingId === proj.id || isRenaming}
+                        className="h-8 px-3.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
                       >
-                        {loadingId === proj.id ? 'Loading...' : 'Restore'}
+                        {loadingId === proj.id ? 'Opening...' : 'Open Review'}
                       </button>
                       <button
+                        type="button"
                         onClick={() => onDelete(proj.id)}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition"
+                        disabled={isRenaming}
+                        className="h-8 w-8 flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                         title="Delete project"
+                        aria-label={`Delete ${proj.name}`}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -219,8 +411,9 @@ export const LoadProjectModal: React.FC<LoadModalProps> = ({
 
         <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex justify-end">
           <button
+            type="button"
             onClick={onClose}
-            className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition"
+            className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg transition-colors cursor-pointer"
           >
             Close
           </button>

@@ -52,6 +52,11 @@ export default function App() {
   const [reviewItems, setReviewItems] = useState<Record<string, ReviewItem>>({});
 
   const [projects, setProjects] = useState<SavedProject[]>([]);
+  const [activeProject, setActiveProject] = useState<{
+    id: string;
+    name: string;
+    savedAt: string;
+  } | null>(null);
   const [isSaveModalOpen, setIsSaveModalOpen] = useState(false);
   const [isLoadModalOpen, setIsLoadModalOpen] = useState(false);
   const [isColumnsDrawerOpen, setIsColumnsDrawerOpen] = useState(false);
@@ -156,6 +161,7 @@ export default function App() {
       setReconciliation(null);
       setSelectedJobs([]);
       setReviewItems({});
+      setActiveProject(null);
       setCurrentStep(1);
       setMaxUnlockedStep(1);
       showToast('success', 'All uploaded files cleared.');
@@ -251,6 +257,7 @@ export default function App() {
       await EilApi.runRuleAnalysis(selectedJobs, evaluationMonth);
       const rev = await EilApi.getReviewItems();
       setReviewItems(rev);
+      setActiveProject(null);
       setCurrentStep(3);
       setMaxUnlockedStep(3);
       EilApi.syncWorkflowStep(3, evaluationMonth).catch(console.error);
@@ -336,15 +343,35 @@ export default function App() {
     }
   };
 
-  // Saved Projects
+  // Saved Projects (Final Review & Download Snapshots)
   const handleSaveProject = async (name: string, description: string) => {
     try {
-      await EilApi.saveProject(name, description);
+      const saved = await EilApi.saveProject(name, description);
       const updatedList = await EilApi.listProjects();
       setProjects(updatedList);
-      showToast('success', `Saved "${name}"`);
+      setActiveProject({
+        id: saved.id,
+        name: saved.name,
+        savedAt: saved.savedAt || saved.createdAt,
+      });
+      showToast('success', `Saved "${saved.name}"`);
     } catch (err: any) {
       showToast('error', err.message || 'Could not save project.');
+      throw err;
+    }
+  };
+
+  const handleRenameProject = async (id: string, newName: string) => {
+    try {
+      const updated = await EilApi.renameProject(id, newName);
+      const updatedList = await EilApi.listProjects();
+      setProjects(updatedList);
+      setActiveProject((prev) =>
+        prev && prev.id === id ? { ...prev, name: updated.name } : prev
+      );
+      showToast('success', `Renamed to "${updated.name}"`);
+    } catch (err: any) {
+      showToast('error', err.message || 'Could not rename project.');
       throw err;
     }
   };
@@ -361,7 +388,16 @@ export default function App() {
       const targetMonth = proj.evaluationMonth || session?.evaluationMonth || evaluationMonth;
       setEvaluationMonth(targetMonth);
 
-      const restoredSelected = session?.selectedJobs || proj.selectedJobs || [];
+      const rev = await EilApi.getReviewItems();
+      const safeRev = rev || proj.reviewItems || {};
+      setReviewItems(safeRev);
+
+      const restoredSelected =
+        session?.selectedJobs && session.selectedJobs.length > 0
+          ? session.selectedJobs
+          : proj.selectedJobs && proj.selectedJobs.length > 0
+          ? proj.selectedJobs
+          : Object.keys(safeRev);
       setSelectedJobs(restoredSelected);
 
       if (hasValidSource(restoredWorkbooks)) {
@@ -371,15 +407,17 @@ export default function App() {
         setReconciliation(null);
       }
 
-      const rev = await EilApi.getReviewItems();
-      setReviewItems(rev || {});
-
-      const hasRev = Object.keys(rev || {}).length > 0;
+      const hasRev = Object.keys(safeRev).length > 0;
       const mappedStep = hasRev ? 3 : hasValidSource(restoredWorkbooks) ? 2 : 1;
       setCurrentStep(mappedStep);
       setMaxUnlockedStep(mappedStep);
+      setActiveProject({
+        id: proj.id,
+        name: proj.name,
+        savedAt: proj.savedAt || proj.createdAt,
+      });
 
-      showToast('success', `Loaded "${proj.name}"`);
+      showToast('success', `Opened "${proj.name}"`);
     } catch (err: any) {
       showToast('error', err.message || 'Could not load project.');
       throw err;
@@ -391,6 +429,7 @@ export default function App() {
       await EilApi.deleteProject(id);
       const updatedList = await EilApi.listProjects();
       setProjects(updatedList);
+      setActiveProject((prev) => (prev && prev.id === id ? null : prev));
       showToast('success', 'Project deleted.');
     } catch (err: any) {
       showToast('error', err.message || 'Could not delete project.');
@@ -398,6 +437,11 @@ export default function App() {
   };
 
   const hasAnyWorkbook = Boolean(workbooks.excel1 || workbooks.excel2 || workbooks.excel3);
+  const reviewItemsCount = Object.keys(reviewItems || {}).length;
+  const reviewTotalManhours = (Object.values(reviewItems || {}) as ReviewItem[]).reduce(
+    (sum, item) => sum + (Number(item.total) || 0),
+    0
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900">
@@ -405,7 +449,12 @@ export default function App() {
         currentStep={currentStep}
         maxUnlockedStep={maxUnlockedStep}
         onSelectStep={(step) => {
-          if (step <= maxUnlockedStep) setCurrentStep(step);
+          if (step > maxUnlockedStep) return;
+          if (step === 2 && !hasValidSource(workbooks)) {
+            setCurrentStep(1);
+            return;
+          }
+          setCurrentStep(step);
         }}
         evaluationMonth={evaluationMonth}
         detectedTimeZone={detectedTimeZone}
@@ -469,12 +518,19 @@ export default function App() {
             reviewItems={reviewItems}
             evaluationMonth={evaluationMonth}
             suggestedEvaluationMonth={reconciliation?.suggestedEvaluationMonth}
+            activeProjectName={activeProject?.name || null}
+            activeProjectSavedAt={activeProject?.savedAt || null}
+            hasSourceWorkbooks={hasValidSource(workbooks)}
             onUpdateItem={handleUpdateReviewItem}
             onDeleteItem={handleDeleteReviewItem}
             onDownloadExcel={handleDownloadExcel}
+            onOpenSaveModal={() => setIsSaveModalOpen(true)}
+            onRenameActiveProject={
+              activeProject ? (newName) => handleRenameProject(activeProject.id, newName) : undefined
+            }
             onSwitchMonth={handleEvaluationMonthChange}
             onOpenColumnsDrawer={() => setIsColumnsDrawerOpen(true)}
-            onBack={() => setCurrentStep(2)}
+            onBack={() => setCurrentStep(hasValidSource(workbooks) ? 2 : 1)}
             isDownloading={isProcessing}
           />
         )}
@@ -494,6 +550,10 @@ export default function App() {
         isOpen={isSaveModalOpen}
         onClose={() => setIsSaveModalOpen(false)}
         onSave={handleSaveProject}
+        evaluationMonth={evaluationMonth}
+        jobCount={reviewItemsCount}
+        totalManhours={reviewTotalManhours}
+        hasReviewData={reviewItemsCount > 0}
       />
 
       <LoadProjectModal
@@ -501,6 +561,7 @@ export default function App() {
         onClose={() => setIsLoadModalOpen(false)}
         projects={projects}
         onLoad={handleLoadProject}
+        onRename={handleRenameProject}
         onDelete={handleDeleteProject}
       />
     </div>
