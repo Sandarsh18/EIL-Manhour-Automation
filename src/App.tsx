@@ -340,12 +340,18 @@ export default function App() {
     year: number;
     quarter: QuarterNumber;
     monthProjectOverrides: Record<string, string | null>;
+    includeActiveWorkspace?: boolean;
+    effectiveProjects?: SavedProject[];
   }): Promise<string | null> => {
     setIsProcessing(true);
     try {
       const { blob, fileName } = await EilApi.exportShortfallReportBlob({
-        ...params,
-        projects,
+        mode: params.mode,
+        year: params.year,
+        quarter: params.quarter,
+        monthProjectOverrides: params.monthProjectOverrides,
+        includeActiveWorkspace: params.includeActiveWorkspace,
+        projects: params.effectiveProjects || projects,
       });
       triggerBlobDownload(blob, fileName);
       showToast('success', `Downloaded ${fileName}`);
@@ -570,9 +576,15 @@ export default function App() {
         {activeView === 'REPORTS' ? (
           <ShortfallReportsView
             projects={projects}
+            activeEvaluationMonth={evaluationMonth}
+            activeReviewItems={reviewItems}
+            activeSelectedJobs={selectedJobs}
+            activeProjectName={activeProject?.name || null}
+            activeSourceInfo={sourceInfo}
             defaultYear={defaultYear}
             defaultQuarter={defaultQuarter}
             onOpenProject={handleLoadProject}
+            onOpenSaveModal={() => setIsSaveModalOpen(true)}
             onExportExcel={handleExportShortfallExcel}
             onBackToWorkflow={() => setActiveView('WORKFLOW')}
             isExporting={isProcessing}

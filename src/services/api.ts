@@ -485,6 +485,7 @@ export const EilApi = {
     year: number;
     quarter?: QuarterNumber;
     monthProjectOverrides?: Record<string, string | null>;
+    includeActiveWorkspace?: boolean;
     projects?: SavedProject[];
   }): Promise<{ blob: Blob; fileName: string }> {
     if (useLocalMode) {
@@ -500,6 +501,7 @@ export const EilApi = {
           year: params.year,
           quarter: params.quarter,
           monthProjectOverrides: params.monthProjectOverrides || {},
+          includeActiveWorkspace: Boolean(params.includeActiveWorkspace),
         }),
       });
 

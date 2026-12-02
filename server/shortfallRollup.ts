@@ -486,3 +486,103 @@ export function computeShortfallRollup(input: ComputeShortfallRollupInput): Shor
     },
   };
 }
+
+export interface MonthlyExportShortfallTimeline {
+  year: number;
+  activeQuarter: QuarterNumber;
+  activeMonthKey: string;
+  activeMonthLabel: string;
+  quarterRollup: ShortfallRollupResult;
+  yearlyRollup: ShortfallRollupResult;
+}
+
+export interface BuildMonthlyExportTimelineInput {
+  evaluationMonth: string;
+  activeReviewItems: Record<string, ReviewItem>;
+  selectedJobs?: string[];
+  savedProjects?: SavedProject[];
+}
+
+/**
+ * Builds the Calendar-Year Quarter (3-month) + Annual (4-quarter) Shortfall Timeline
+ * embedded as Sheet 2 of the monthly output Excel workbook.
+ *
+ * - Overlays the active Step 3 session's approved items for `evaluationMonth` so Sheet 2
+ *   always matches Sheet 1 even before saving.
+ * - Pulls all other months of the same Calendar Year automatically from saved monthly projects
+ *   (latest save per month).
+ * - Leaves unsaved months blank until saved.
+ */
+export function buildMonthlyExportShortfallTimeline(
+  input: BuildMonthlyExportTimelineInput
+): MonthlyExportShortfallTimeline {
+  const m = (input.evaluationMonth || '').trim().match(/^(\d{4})-(\d{2})$/);
+  const now = new Date();
+  const year = m ? parseInt(m[1], 10) : now.getFullYear();
+  const monthIdx = m ? Math.min(12, Math.max(1, parseInt(m[2], 10))) : now.getMonth() + 1;
+  const activeMonthKey = getMonthKey(year, monthIdx);
+  const activeQuarter = getQuarterForMonth(monthIdx);
+  const activeMonthLabel = `${MONTH_SHORT[monthIdx - 1] || String(monthIdx)} ${year}`;
+
+  const selectedSet =
+    Array.isArray(input.selectedJobs) && input.selectedJobs.length > 0
+      ? new Set(input.selectedJobs.map((j) => (j || '').trim().toUpperCase()).filter(Boolean))
+      : null;
+
+  const filteredActiveItems: Record<string, ReviewItem> = {};
+  for (const [k, item] of Object.entries(input.activeReviewItems || {})) {
+    if (!item || !item.jobNumber) continue;
+    if (item.approvalStatus === 'BLOCKED' || item.approvalStatus === 'FLAGGED') continue;
+    const norm = item.jobNumber.trim().toUpperCase();
+    if (selectedSet && !selectedSet.has(norm)) continue;
+    filteredActiveItems[item.jobNumber.trim() || k] = item;
+  }
+
+  // Keep saved projects from other months intact; overlay active session as latest for activeMonthKey
+  const otherMonthSaved = (input.savedProjects || []).filter(
+    (p) => (p.evaluationMonth || '').trim() !== activeMonthKey
+  );
+
+  const liveActiveSnapshot: SavedProject = {
+    id: `__active_${activeMonthKey}`,
+    name: `Active Session — ${activeMonthLabel}`,
+    evaluationMonth: activeMonthKey,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    savedAt: '9999-12-31T23:59:59.999Z',
+    snapshotType: 'STEP2_AND_STEP3',
+    currentStep: 3,
+    workbooksState: { excel1: null, excel2: null, excel3: null },
+    mappingsState: { excel1: null, excel2: null, excel3: null },
+    selectedJobs: Object.keys(filteredActiveItems),
+    calculations: {},
+    reviewItems: filteredActiveItems,
+  };
+
+  const combinedProjects: SavedProject[] =
+    Object.keys(filteredActiveItems).length > 0
+      ? [...otherMonthSaved, liveActiveSnapshot]
+      : [...(input.savedProjects || [])];
+
+  const quarterRollup = computeShortfallRollup({
+    mode: 'QUARTERLY',
+    year,
+    quarter: activeQuarter,
+    projects: combinedProjects,
+  });
+
+  const yearlyRollup = computeShortfallRollup({
+    mode: 'YEARLY',
+    year,
+    projects: combinedProjects,
+  });
+
+  return {
+    year,
+    activeQuarter,
+    activeMonthKey,
+    activeMonthLabel,
+    quarterRollup,
+    yearlyRollup,
+  };
+}

@@ -567,7 +567,8 @@ export class ProjectStorage {
       buf3 ? mappings.excel3 : null,
       this.reviewItems,
       this.evaluationMonth,
-      this.selectedJobs
+      this.selectedJobs,
+      this.listProjects()
     );
 
     const nodeBuffer = Buffer.from(buffer);

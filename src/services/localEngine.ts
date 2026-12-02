@@ -551,7 +551,8 @@ export class LocalEilEngine {
       buf3 ? mappings.excel3 : null,
       this.reviewItems,
       this.evaluationMonth,
-      this.selectedJobs
+      this.selectedJobs,
+      this.listProjects()
     );
 
     const outFileName = `EIL_Manhour_Audit_Output_${this.evaluationMonth}_${Date.now()}.xlsx`;

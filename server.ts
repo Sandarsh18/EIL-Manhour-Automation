@@ -414,7 +414,47 @@ app.post('/api/reports/shortfall/export', async (req, res) => {
         ? req.body.monthProjectOverrides
         : {};
 
-    const projects = ProjectStorage.listProjects();
+    const includeActiveWorkspace = Boolean(req.body?.includeActiveWorkspace);
+    let projects = ProjectStorage.listProjects();
+
+    if (includeActiveWorkspace) {
+      const session = ProjectStorage.getSessionState();
+      const activeReviewItems = ProjectStorage.getReviewItems();
+      const selectedSet =
+        session.selectedJobs && session.selectedJobs.length > 0
+          ? new Set(session.selectedJobs.map((j) => (j || '').trim().toUpperCase()).filter(Boolean))
+          : null;
+      const filteredActive: Record<string, any> = {};
+      for (const [k, item] of Object.entries(activeReviewItems || {})) {
+        if (!item || !item.jobNumber) continue;
+        if (item.approvalStatus === 'BLOCKED' || item.approvalStatus === 'FLAGGED') continue;
+        const norm = item.jobNumber.trim().toUpperCase();
+        if (selectedSet && !selectedSet.has(norm)) continue;
+        filteredActive[item.jobNumber.trim() || k] = item;
+      }
+      if (Object.keys(filteredActive).length > 0 && /^\d{4}-\d{2}$/.test(session.evaluationMonth || '')) {
+        projects = [
+          ...projects,
+          {
+            id: '__ACTIVE_LIVE__',
+            name: 'Current Workspace (Live)',
+            evaluationMonth: session.evaluationMonth,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            savedAt: '9999-12-31T23:59:59.999Z',
+            snapshotType: 'STEP2_AND_STEP3',
+            currentStep: 3,
+            workbooksState: ProjectStorage.getWorkbooksState(),
+            mappingsState: ProjectStorage.getMappingsState(),
+            sourceInfo: session.sourceInfo || undefined,
+            selectedJobs: Object.keys(filteredActive),
+            calculations: {},
+            reviewItems: filteredActive,
+          },
+        ];
+      }
+    }
+
     const rollup = computeShortfallRollup({
       mode,
       year,
@@ -513,4 +553,7 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[EIL Server] Failed to start:', err);
+  process.exit(1);
+});

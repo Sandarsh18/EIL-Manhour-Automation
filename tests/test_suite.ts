@@ -714,23 +714,23 @@ async function testExcel3Generation() {
     'Point 11: Row 5 G660 shows only non-zero short summary without zero fields or inspection call boilerplate'
   );
 
-  // Check row 6 (Leave row)
+  // Check row 6 (TOTAL row immediately follows jobs — no hardcoded Leave row)
   const r6 = mainSheet.getRow(6);
-  assertEqual(r6.getCell(2).value, 'Leave', 'Point 19: Row 6 is Leave row');
-  assertEqual(r6.getCell(9).value, 8, 'Point 19: Row 6 Meeting (Leave) is 8');
-  assertEqual(r6.getCell(13).value, 'Annual Leave', 'Point 19: Row 6 Remarks is Annual Leave');
+  assertEqual(r6.getCell(2).value, 'TOTAL', 'Point 19: Row 6 is TOTAL row directly after approved jobs (no hardcoded Leave row)');
+  const sumExpFormula = (r6.getCell(6).value as any)?.formula;
+  assertEqual(sumExpFormula, 'SUM(F4:F5)', 'Point 19: TOTAL row has live formula SUM(F4:F5) summing only approved jobs');
+  assertEqual((r6.getCell(11).value as any)?.formula, 'SUM(K4:K5)', 'TOTAL row sums Assigned WH column K');
+  assertEqual((r6.getCell(12).value as any)?.formula, 'SUM(L4:L5)', 'TOTAL row sums Shortfall column L');
+  assertEqual(
+    String(r6.getCell(13).value ?? ''),
+    'Total Verified: 39.5 MH across 2 approved jobs',
+    'TOTAL row summary reflects exact approved jobs total without hardcoded Leave hours'
+  );
 
-  // Check row 7 (TOTAL row)
-  const r7 = mainSheet.getRow(7);
-  assertEqual(r7.getCell(2).value, 'TOTAL', 'Point 19: Row 7 is TOTAL row');
-  const sumExpFormula = (r7.getCell(6).value as any)?.formula;
-  assertEqual(sumExpFormula, 'SUM(F4:F6)', 'Point 19: TOTAL row has live formula SUM(F4:F6) summing jobs + Leave');
-  assertEqual((r7.getCell(11).value as any)?.formula, 'SUM(K4:K6)', 'TOTAL row sums Assigned WH column K');
-  assertEqual((r7.getCell(12).value as any)?.formula, 'SUM(L4:L6)', 'TOTAL row sums Shortfall column L');
-
-  // Verify output workbook contains ONLY Sheet 1 (no EIL_Audit_Trail Sheet 2)
-  assertEqual(verifyWb.worksheets.length, 1, 'Point 20: Output workbook contains strictly 1 worksheet (no Sheet 2)');
-  assertEqual(verifyWb.getWorksheet('EIL_Audit_Trail'), undefined, 'Point 20: EIL_Audit_Trail Sheet 2 is removed');
+  // Verify output workbook contains Sheet 1 + Sheet 2 (Shortfall_Timeline_2026) and NO EIL_Audit_Trail
+  assertEqual(verifyWb.worksheets.length, 2, 'Point 20: Output workbook contains Sheet 1 + Sheet 2 (Shortfall Timeline)');
+  assertEqual(verifyWb.worksheets[1]?.name, 'Shortfall_Timeline_2026', 'Point 20: Sheet 2 is named Shortfall_Timeline_2026');
+  assertEqual(verifyWb.getWorksheet('EIL_Audit_Trail'), undefined, 'Point 20: EIL_Audit_Trail sheet is not attached');
 }
 
 async function testStorageLifecycle() {
@@ -790,8 +790,11 @@ async function testStorageLifecycle() {
   assertEqual(reviewB201.assignedWh, null, 'Assigned WH: B201 stays null when unassigned');
   assertEqual(reviewB201.shortfall, null, 'Shortfall: B201 stays null when Assigned WH is blank');
 
-  // Save Step 2 + Step 3 Snapshot (captures Step 2 reconciliation, fetched source info, workbooks & Step 3 review)
-  const saved = ProjectStorage.saveProject('Nov Review Draft', 'Step 2 + Step 3 snapshot');
+  let savedProjectId: string | null = null;
+  try {
+    // Save Step 2 + Step 3 Snapshot (captures Step 2 reconciliation, fetched source info, workbooks & Step 3 review)
+    const saved = ProjectStorage.saveProject('Nov Review Draft', 'Step 2 + Step 3 snapshot');
+    savedProjectId = saved.id;
   assertEqual(saved.snapshotType, 'STEP2_AND_STEP3', 'Step 2+3 Save: snapshotType is STEP2_AND_STEP3');
   assertEqual(saved.currentStep, 3, 'Step 2+3 Save: currentStep is 3');
   assert(Boolean(saved.savedAt), 'Step 2+3 Save: savedAt date is recorded');
@@ -828,12 +831,14 @@ async function testStorageLifecycle() {
   assertEqual(recalcReviews['B200']?.shortfall, 8, 'Step 2 Recalc: Recomputes Shortfall (8) on B200');
   assertEqual(recalcReviews['B202']?.expediting, 2, 'Step 2 Recalc: Newly selected B202 calculated accurately (Exp = 2 MH)');
 
-  const generatedFromSnapshot = await ProjectStorage.generateOutput();
-  assertEqual(generatedFromSnapshot.report.status, 'PASS', 'Saved Project: generates downloadable Excel cleanly after reload & recalculation');
-
-  // Clean up test data
-  ProjectStorage.deleteProject(saved.id);
-  ProjectStorage.resetAllWorkbooks();
+    const generatedFromSnapshot = await ProjectStorage.generateOutput();
+    assertEqual(generatedFromSnapshot.report.status, 'PASS', 'Saved Project: generates downloadable Excel cleanly after reload & recalculation');
+  } finally {
+    if (savedProjectId) {
+      ProjectStorage.deleteProject(savedProjectId);
+    }
+    ProjectStorage.resetAllWorkbooks();
+  }
 }
 
 async function testTimezoneAndStrictSelection() {
@@ -963,8 +968,9 @@ async function testTimezoneAndStrictSelection() {
   assert(!outputJobNos.includes('B200'), 'Strict Excel 3: Unselected job B200 is completely excluded from output sheet');
   assert(!outputJobNos.includes('B300'), 'Strict Excel 3: Unselected job B300 is completely excluded from output sheet');
 
-  assertEqual(outWb.worksheets.length, 1, 'Strict Excel 3: Output workbook has strictly 1 sheet (no Sheet 2)');
-  assertEqual(outWb.getWorksheet('EIL_Audit_Trail'), undefined, 'Strict Excel 3: EIL_Audit_Trail Sheet 2 is omitted');
+  assertEqual(outWb.worksheets.length, 2, 'Strict Excel 3: Output workbook has Sheet 1 + Sheet 2 (Shortfall Timeline)');
+  assertEqual(outWb.worksheets[1]?.name, 'Shortfall_Timeline_2026', 'Strict Excel 3: Sheet 2 is Shortfall_Timeline_2026');
+  assertEqual(outWb.getWorksheet('EIL_Audit_Trail'), undefined, 'Strict Excel 3: EIL_Audit_Trail is omitted');
 
   // Clean up test data
   ProjectStorage.resetAllWorkbooks();
@@ -1531,10 +1537,12 @@ async function testQuarterlyAndYearlyShortfallRollups() {
   assertEqual(q1Wb.worksheets[2].name, 'Included_Projects_Sources', 'Q1 Excel Export: Sheet 3 named Included_Projects_Sources');
 
   const q1JobsSheet = q1Wb.getWorksheet('Job_Wise_Shortfall')!;
-  // Row 4 = J100; columns: 1:S.No, 2:JobNo, 3:MonthsActive, 4:JanMH, 5:JanAWH, 6:JanSF, 7:FebMH, 8:FebAWH, 9:FebSF, 10:MarMH, 11:MarAWH, 12:MarSF, 13:QTotalMH, 14:QAssignedWH, 15:QShortfall
-  const j100Row = q1JobsSheet.getRow(4);
-  assertEqual(j100Row.getCell(2).value, 'J100', 'Q1 Excel Jobs: Row 4 is J100');
-  assertEqual((j100Row.getCell(6).value as any)?.formula, 'IF(ISNUMBER(E4),E4-D4,"")', 'Q1 Excel Jobs: Jan Shortfall has live IF(ISNUMBER) formula');
+  // Row 3 = Period Group Headers, Row 4 = Sub-headers, Row 5 = J100
+  assertEqual(q1JobsSheet.getRow(3).getCell(4).value, 'Jan 2026', 'Q1 Excel Jobs: Row 3 has merged period group header Jan 2026');
+  assertEqual(q1JobsSheet.getRow(4).getCell(5).value, 'Assigned WH', 'Q1 Excel Jobs: Row 4 has Assigned WH sub-header');
+  const j100Row = q1JobsSheet.getRow(5);
+  assertEqual(j100Row.getCell(2).value, 'J100', 'Q1 Excel Jobs: Row 5 is J100');
+  assertEqual((j100Row.getCell(6).value as any)?.formula, 'IF(ISNUMBER(E5),E5-D5,"")', 'Q1 Excel Jobs: Jan Shortfall has live IF(ISNUMBER) formula');
   assertEqual((j100Row.getCell(15).value as any)?.result, -1, 'Q1 Excel Jobs: J100 Quarterly Shortfall cached result = -1');
 
   const yrRes = await ExcelService.generateShortfallRollupWorkbook(yrRollup);
@@ -1550,6 +1558,64 @@ async function testQuarterlyAndYearlyShortfallRollups() {
     String(yrSourcesSheet.getRow(2).getCell(6).value ?? '').includes('Report_2026-01.xlsx [Orders]'),
     'Yearly Excel Sources: Records fetched Excel 1 source filename & sheet'
   );
+
+  // 9f. Monthly Output Excel Sheet 2 (Shortfall_Timeline_2026): Active Quarter Q4 (Oct saved + Nov LIVE active + Dec unsaved blank) + Annual Q1-Q4 -> Annual Total
+  const savedWithOct = [
+    ...savedProjects,
+    makeSaved('p_oct', 'Oct 2026 Final', '2026-10', '2026-10-31T16:00:00Z', {
+      J100: makeItem('J100', 4, 8, 0, 0, 15), // Total 12, Assigned 15 -> Shortfall +3
+    }),
+  ];
+  const liveNovItems: Record<string, any> = {
+    J100: makeItem('J100', 2, 16, 0, 0, 14), // Total 18, Assigned 14 -> Shortfall -4
+  };
+  const monthlyOut = await ExcelService.generateOutputWorkbook(
+    null,
+    null,
+    liveNovItems,
+    '2026-11',
+    ['J100'],
+    savedWithOct
+  );
+  const monthlyWb = new ExcelJS.Workbook();
+  await monthlyWb.xlsx.load(Buffer.from(monthlyOut.buffer) as any);
+  assertEqual(monthlyWb.worksheets.length, 2, 'Monthly Sheet 2: Workbook contains Sheet 1 + Sheet 2');
+  assertEqual(monthlyWb.worksheets[1].name, 'Shortfall_Timeline_2026', 'Monthly Sheet 2: Named Shortfall_Timeline_2026');
+
+  const tlSheet = monthlyWb.getWorksheet('Shortfall_Timeline_2026')!;
+  // Table A (Active Quarter Q4): Row 4 group headers (Oct 2026, Nov 2026 (Active), Dec 2026, Q4 2026 Total), Row 6 = J100
+  assertEqual(tlSheet.getRow(4).getCell(3).value, 'Oct 2026', 'Monthly Sheet 2 Table A: Col 3-5 group is Oct 2026');
+  assertEqual(tlSheet.getRow(4).getCell(6).value, 'Nov 2026 (Active)', 'Monthly Sheet 2 Table A: Col 6-8 group is Nov 2026 (Active)');
+  assertEqual(tlSheet.getRow(4).getCell(9).value, 'Dec 2026', 'Monthly Sheet 2 Table A: Col 9-11 group is Dec 2026');
+  assertEqual(tlSheet.getRow(4).getCell(12).value, 'Q4 2026 Total', 'Monthly Sheet 2 Table A: Col 12-14 group is Q4 2026 Total');
+
+  const tlQ4J100 = tlSheet.getRow(6);
+  assertEqual(tlQ4J100.getCell(2).value, 'J100', 'Monthly Sheet 2 Table A: Row 6 is J100');
+  assertEqual(tlQ4J100.getCell(3).value, 12, 'Monthly Sheet 2 Table A: Oct MH = 12 (from saved Oct project)');
+  assertEqual(tlQ4J100.getCell(4).value, 15, 'Monthly Sheet 2 Table A: Oct Assigned WH = 15');
+  assertEqual((tlQ4J100.getCell(5).value as any)?.formula, 'IF(ISNUMBER(D6),D6-C6,"")', 'Monthly Sheet 2 Table A: Oct Shortfall has live formula');
+  assertEqual((tlQ4J100.getCell(5).value as any)?.result, 3, 'Monthly Sheet 2 Table A: Oct Shortfall = +3');
+  assertEqual(tlQ4J100.getCell(6).value, 18, 'Monthly Sheet 2 Table A: Nov MH = 18 (live active session overlay)');
+  assertEqual(tlQ4J100.getCell(7).value, 14, 'Monthly Sheet 2 Table A: Nov Assigned WH = 14');
+  assertEqual((tlQ4J100.getCell(8).value as any)?.result, -4, 'Monthly Sheet 2 Table A: Nov Shortfall = -4');
+  assertEqual(tlQ4J100.getCell(9).value, null, 'Monthly Sheet 2 Table A: Unsaved Dec MH stays blank');
+  assertEqual(tlQ4J100.getCell(10).value, null, 'Monthly Sheet 2 Table A: Unsaved Dec Assigned WH stays blank');
+  assertEqual((tlQ4J100.getCell(12).value as any)?.result, 30, 'Monthly Sheet 2 Table A: Q4 Total MH = 12 + 18 = 30');
+  assertEqual((tlQ4J100.getCell(13).value as any)?.result, 29, 'Monthly Sheet 2 Table A: Q4 Assigned WH = 15 + 14 = 29');
+  assertEqual((tlQ4J100.getCell(14).value as any)?.result, -1, 'Monthly Sheet 2 Table A: Q4 Shortfall = +3 + (-4) = -1');
+
+  // Table B (Annual 4-Quarter Consolidation): Row 7 = Q4 TOTAL, Row 10 = Section 2 title, Row 11 = Group headers, Row 12 = Sub-headers, Row 13 = J100
+  const tlYrJ100 = tlSheet.getRow(13);
+  assertEqual(tlYrJ100.getCell(2).value, 'J100', 'Monthly Sheet 2 Table B: Row 13 is J100');
+  assertEqual(tlYrJ100.getCell(5).value, -1, 'Monthly Sheet 2 Table B: Q1 Shortfall = -1 (from saved Jan + Feb)');
+  assertEqual(tlYrJ100.getCell(8).value, 8, 'Monthly Sheet 2 Table B: Q2 Shortfall = +8 (from saved Apr)');
+  assertEqual(tlYrJ100.getCell(9).value, null, 'Monthly Sheet 2 Table B: Unsaved Q3 MH stays blank');
+  assertEqual((tlYrJ100.getCell(12).value as any)?.formula, 'L6', 'Monthly Sheet 2 Table B: Active Q4 MH links live to Table A (=L6)');
+  assertEqual((tlYrJ100.getCell(14).value as any)?.formula, 'N6', 'Monthly Sheet 2 Table B: Active Q4 Shortfall links live to Table A (=N6)');
+  // Annual J100: Q1(46 MH, 45 AWH, -1 SF) + Q2(22 MH, 30 AWH, +8 SF) + Q4(30 MH, 29 AWH, -1 SF) = 98 MH, 104 AWH, +6 SF
+  assertEqual((tlYrJ100.getCell(15).value as any)?.result, 98, 'Monthly Sheet 2 Table B: Annual J100 Total MH = 46 + 22 + 30 = 98');
+  assertEqual((tlYrJ100.getCell(16).value as any)?.result, 104, 'Monthly Sheet 2 Table B: Annual J100 Assigned WH = 45 + 30 + 29 = 104');
+  assertEqual((tlYrJ100.getCell(17).value as any)?.result, 6, 'Monthly Sheet 2 Table B: Annual J100 Shortfall = -1 + 8 + (-1) = +6');
 }
 
 testExcel3Generation()

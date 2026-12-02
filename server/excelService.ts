@@ -21,8 +21,10 @@ import {
   GeneratedOutputMetadata,
   ShortfallRollupResult,
   QuarterNumber,
+  SavedProject,
 } from './types.ts';
 import { EilDateParser } from './dateParser.ts';
+import { buildMonthlyExportShortfallTimeline, QUARTER_META } from './shortfallRollup.ts';
 
 export type BinaryInput = Uint8Array | ArrayBuffer;
 
@@ -2392,7 +2394,8 @@ export class ExcelService {
     excel3Mapping: WorkbookMappingConfig | null | undefined,
     approvedReviews: Record<string, ReviewItem>,
     evaluationMonth: string,
-    selectedJobs?: string[]
+    selectedJobs?: string[],
+    savedProjects?: SavedProject[]
   ): Promise<{ buffer: Uint8Array; report: OutputValidationReport }> {
     const workbook = createExcelWorkbook();
 
@@ -2787,50 +2790,9 @@ export class ExcelService {
       curRow++;
     }
 
-    // Insert Leave Row: ['', 'Leave', '', '', '', '', '', '', 8, 8, null, '', 'Annual Leave']
-    const leaveRow = sheet.getRow(curRow);
-    leaveRow.height = 22;
-    leaveRow.getCell(1).value = '';
-    leaveRow.getCell(2).value = 'Leave';
-    leaveRow.getCell(2).font = { name: 'Calibri', size: 11, bold: true };
-    leaveRow.getCell(2).alignment = { horizontal: 'center', vertical: 'middle' };
-    leaveRow.getCell(3).value = '';
-    leaveRow.getCell(4).value = '';
-    leaveRow.getCell(5).value = '';
-    leaveRow.getCell(6).value = '';
-    leaveRow.getCell(7).value = '';
-    leaveRow.getCell(8).value = '';
-    leaveRow.getCell(9).value = 8;
-    leaveRow.getCell(9).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(10).value = { formula: `F${curRow}+G${curRow}+H${curRow}+I${curRow}`, result: 8 };
-    leaveRow.getCell(10).font = { name: 'Calibri', size: 11, bold: true };
-    leaveRow.getCell(10).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(11).value = null;
-    leaveRow.getCell(11).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(12).value = '';
-    leaveRow.getCell(12).alignment = { horizontal: 'right', vertical: 'middle' };
-    leaveRow.getCell(13).value = 'Annual Leave';
-    leaveRow.getCell(13).alignment = { horizontal: 'left', vertical: 'middle' };
+    const lastDataRow = curRow - 1; // Last approved job row
 
-    for (let c = 1; c <= 13; c++) {
-      const cell = leaveRow.getCell(c);
-      cell.border = {
-        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-      };
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFFFFBEB' }, // Warm amber tint for leave
-      };
-    }
-    curRow++;
-
-    const lastDataRow = curRow - 1; // Includes jobs and leave row
-
-    // Summary TOTAL row summing columns 3 to 12 across all rows (startJobRow to lastDataRow)
+    // Summary TOTAL row summing columns 3 to 12 across all approved job rows (startJobRow to lastDataRow)
     const totRow = sheet.getRow(curRow);
     totRow.height = 26;
     totRow.getCell(1).value = '';
@@ -2841,12 +2803,15 @@ export class ExcelService {
     for (let c = 3; c <= 12; c++) {
       const colLetter = String.fromCharCode(64 + c); // 3->C .. 10->J, 11->K, 12->L
       const cell = totRow.getCell(c);
-      cell.value = { formula: `SUM(${colLetter}${startJobRow}:${colLetter}${lastDataRow})` };
+      cell.value =
+        lastDataRow >= startJobRow
+          ? { formula: `SUM(${colLetter}${startJobRow}:${colLetter}${lastDataRow})` }
+          : 0;
       cell.font = { name: 'Calibri', size: 11, bold: true };
       cell.alignment = { horizontal: 'right', vertical: 'middle' };
     }
-    const totalApprovedManhours = approvedReviewsList.reduce((sum, item) => sum + (item.total || 0), 0) + 8; // Including 8h leave
-    totRow.getCell(13).value = `Total Verified: ${Math.round(totalApprovedManhours * 100) / 100} MH across ${approvedReviewsList.length} approved jobs + Leave`;
+    const totalApprovedManhours = approvedReviewsList.reduce((sum, item) => sum + (item.total || 0), 0);
+    totRow.getCell(13).value = `Total Verified: ${Math.round(totalApprovedManhours * 100) / 100} MH across ${approvedReviewsList.length} approved jobs`;
     totRow.getCell(13).font = { name: 'Calibri', size: 10, italic: true, bold: true };
 
     for (let c = 1; c <= 13; c++) {
@@ -2883,6 +2848,566 @@ export class ExcelService {
     });
 
     const updatedRows = approvedReviewsList.length;
+
+    // =========================================================================
+    // SHEET 2: JOB-WISE SHORTFALL TIMELINE (ACTIVE QUARTER 3-MO + ANNUAL Q1–Q4)
+    // =========================================================================
+    const timeline = buildMonthlyExportShortfallTimeline({
+      evaluationMonth,
+      activeReviewItems: approvedReviews,
+      selectedJobs,
+      savedProjects: savedProjects || [],
+    });
+    const timelineSheetName = `Shortfall_Timeline_${timeline.year}`;
+    const tlSheet = workbook.addWorksheet(timelineSheetName);
+
+    const tlColLetter = (idx: number): string => {
+      let s = '';
+      let n = idx;
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        s = String.fromCharCode(65 + rem) + s;
+        n = Math.floor((n - 1) / 26);
+      }
+      return s;
+    };
+
+    const tlThinBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+    const tlGroupLeftBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      left: { style: 'medium', color: { argb: 'FF94A3B8' } },
+      right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+    const tlTotalBorder: Partial<ExcelJS.Borders> = {
+      top: { style: 'thin', color: { argb: 'FF0F172A' } },
+      bottom: { style: 'double', color: { argb: 'FF0F172A' } },
+      left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+    };
+    const styleTlShortfall = (cell: ExcelJS.Cell, val: number | null) => {
+      cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      cell.numFmt = '#,##0.##';
+      if (val === null) {
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF94A3B8' } };
+      } else if (val < 0) {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFB91C1C' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF2F2' } };
+      } else if (val === 0) {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF047857' } };
+      } else {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFB45309' } };
+      }
+    };
+
+    const maxTimelineCols = 17; // S.No, Job No + 5 groups (Q1, Q2, Q3, Q4, Annual) × 3 cols
+
+    // Row 1: Title Banner
+    tlSheet.mergeCells(1, 1, 1, maxTimelineCols);
+    const tlR1 = tlSheet.getRow(1);
+    tlR1.height = 30;
+    const tlC1 = tlR1.getCell(1);
+    tlC1.value = `Job-Wise Shortfall Timeline — Calendar Year ${timeline.year} (Active: ${timeline.activeMonthLabel}, Q${timeline.activeQuarter})`;
+    tlC1.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+    tlC1.alignment = { horizontal: 'center', vertical: 'middle' };
+    tlC1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE65100' } };
+
+    // Row 2: Subtitle Banner
+    tlSheet.mergeCells(2, 1, 2, maxTimelineCols);
+    const tlR2 = tlSheet.getRow(2);
+    tlR2.height = 20;
+    const tlC2 = tlR2.getCell(1);
+    tlC2.value = `Fixed Calendar Quarters (Q1 Jan–Mar to Q4 Oct–Dec)  |  Formula: Shortfall = Assigned WH − Total MH  |  Unsaved months left blank until saved`;
+    tlC2.font = { name: 'Calibri', size: 10, italic: true, bold: true, color: { argb: 'FF1E293B' } };
+    tlC2.alignment = { horizontal: 'center', vertical: 'middle' };
+    tlC2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE0B2' } };
+
+    // -------------------------------------------------------------------------
+    // TABLE A: ACTIVE QUARTER 3-MONTH TIMELINE (14 COLS: A..N)
+    // -------------------------------------------------------------------------
+    const qCols = 14;
+    tlSheet.mergeCells(3, 1, 3, qCols);
+    const qaTitle = tlSheet.getRow(3);
+    qaTitle.height = 22;
+    const qaTitleCell = qaTitle.getCell(1);
+    qaTitleCell.value = `1. Active Quarter Breakdown — Q${timeline.activeQuarter} ${timeline.year} (${QUARTER_META[timeline.activeQuarter].rangeLabel})`;
+    qaTitleCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F172A' } };
+    qaTitleCell.alignment = { horizontal: 'left', vertical: 'middle' };
+    qaTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+
+    // Row 4: Group Headers for Active Quarter
+    const qaGrpRow = tlSheet.getRow(4);
+    qaGrpRow.height = 24;
+    const qGroups: Array<{ start: number; end: number; label: string; bg: string }> = [
+      { start: 1, end: 2, label: 'Job Info', bg: 'FF0F172A' },
+      ...timeline.quarterRollup.monthSlots.map((slot, idx) => ({
+        start: 3 + idx * 3,
+        end: 5 + idx * 3,
+        label:
+          slot.monthKey === timeline.activeMonthKey
+            ? `${slot.shortLabel} (Active)`
+            : slot.shortLabel,
+        bg: slot.monthKey === timeline.activeMonthKey ? 'FF1D4ED8' : 'FF1E3A8A',
+      })),
+      { start: 12, end: 14, label: `Q${timeline.activeQuarter} ${timeline.year} Total`, bg: 'FF0F172A' },
+    ];
+    for (const g of qGroups) {
+      tlSheet.mergeCells(4, g.start, 4, g.end);
+      for (let c = g.start; c <= g.end; c++) {
+        const cell = qaGrpRow.getCell(c);
+        if (c === g.start) cell.value = g.label;
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.bg } };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF0F172A' } },
+          bottom: { style: 'thin', color: { argb: 'FF475569' } },
+          left: { style: c === g.start ? 'medium' : 'thin', color: { argb: 'FFFFFFFF' } },
+          right: { style: 'thin', color: { argb: 'FF475569' } },
+        };
+      }
+    }
+
+    // Row 5: Metric Sub-Headers for Active Quarter
+    const qaSubRow = tlSheet.getRow(5);
+    qaSubRow.height = 22;
+    const qaSubLabels = [
+      'S.No',
+      'Job No',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+    ];
+    qaSubLabels.forEach((lbl, idx) => {
+      const cIdx = idx + 1;
+      const cell = qaSubRow.getCell(cIdx);
+      cell.value = lbl;
+      cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.alignment = { horizontal: cIdx <= 2 ? 'center' : 'right', vertical: 'middle', wrapText: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: cIdx >= 12 ? 'FF1E293B' : 'FF334155' } };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF475569' } },
+        bottom: { style: 'medium', color: { argb: 'FF0F172A' } },
+        left: { style: cIdx === 3 || cIdx === 6 || cIdx === 9 || cIdx === 12 ? 'medium' : 'thin', color: { argb: 'FF64748B' } },
+        right: { style: 'thin', color: { argb: 'FF475569' } },
+      };
+    });
+
+    const qaStartRow = 6;
+    let tlRowIdx = qaStartRow;
+    const quarterJobRowMap = new Map<string, number>();
+
+    for (let i = 0; i < timeline.quarterRollup.jobRows.length; i++) {
+      const jr = timeline.quarterRollup.jobRows[i];
+      quarterJobRowMap.set(jr.jobNumber, tlRowIdx);
+      const row = tlSheet.getRow(tlRowIdx);
+      row.height = 21;
+
+      const cSno = row.getCell(1);
+      cSno.value = i + 1;
+      cSno.alignment = { horizontal: 'center', vertical: 'middle' };
+      cSno.font = { name: 'Calibri', size: 10 };
+      cSno.border = tlThinBorder;
+
+      const cJob = row.getCell(2);
+      cJob.value = jr.jobNumber;
+      cJob.alignment = { horizontal: 'left', vertical: 'middle' };
+      cJob.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cJob.border = tlThinBorder;
+
+      const mhRefs: string[] = [];
+      const awhRefs: string[] = [];
+      const sfRefs: string[] = [];
+
+      timeline.quarterRollup.monthSlots.forEach((slot, mIdx) => {
+        const baseCol = 3 + mIdx * 3;
+        const mCell = jr.byMonth[slot.monthKey];
+        const mhCol = tlColLetter(baseCol);
+        const awhCol = tlColLetter(baseCol + 1);
+        const sfCol = tlColLetter(baseCol + 2);
+
+        mhRefs.push(`${mhCol}${tlRowIdx}`);
+        awhRefs.push(`${awhCol}${tlRowIdx}`);
+        sfRefs.push(`${sfCol}${tlRowIdx}`);
+
+        const cMh = row.getCell(baseCol);
+        cMh.value = mCell?.hasData ? mCell.totalManhours : null;
+        cMh.alignment = { horizontal: 'right', vertical: 'middle' };
+        cMh.numFmt = '#,##0.##';
+        cMh.font = { name: 'Calibri', size: 10 };
+        cMh.border = tlGroupLeftBorder;
+
+        const cAwh = row.getCell(baseCol + 1);
+        cAwh.value = mCell && mCell.assignedWh !== null ? mCell.assignedWh : null;
+        cAwh.alignment = { horizontal: 'right', vertical: 'middle' };
+        cAwh.numFmt = '#,##0.##';
+        cAwh.font = { name: 'Calibri', size: 10 };
+        cAwh.border = tlThinBorder;
+
+        const cSf = row.getCell(baseCol + 2);
+        cSf.value = {
+          formula: `IF(ISNUMBER(${awhCol}${tlRowIdx}),${awhCol}${tlRowIdx}-${mhCol}${tlRowIdx},"")`,
+          result: mCell && mCell.shortfall !== null ? mCell.shortfall : '',
+        };
+        cSf.border = tlThinBorder;
+        styleTlShortfall(cSf, mCell ? mCell.shortfall : null);
+      });
+
+      // Quarter Total columns (Cols 12..14: L, M, N)
+      const cQMh = row.getCell(12);
+      cQMh.value = {
+        formula: `IF(COUNT(${mhRefs.join(',')})>0,SUM(${mhRefs.join(',')}),"")`,
+        result: jr.periodTotalManhours,
+      };
+      cQMh.alignment = { horizontal: 'right', vertical: 'middle' };
+      cQMh.numFmt = '#,##0.##';
+      cQMh.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E3A8A' } };
+      cQMh.border = tlGroupLeftBorder;
+
+      const cQAwh = row.getCell(13);
+      cQAwh.value = {
+        formula: `IF(COUNT(${awhRefs.join(',')})>0,SUM(${awhRefs.join(',')}),"")`,
+        result: jr.periodAssignedWh !== null ? jr.periodAssignedWh : '',
+      };
+      cQAwh.alignment = { horizontal: 'right', vertical: 'middle' };
+      cQAwh.numFmt = '#,##0.##';
+      cQAwh.font = { name: 'Calibri', size: 10, bold: true };
+      cQAwh.border = tlThinBorder;
+
+      const cQSf = row.getCell(14);
+      cQSf.value = {
+        formula: `IF(COUNT(${sfRefs.join(',')})>0,SUM(${sfRefs.join(',')}),"")`,
+        result: jr.periodShortfall !== null ? jr.periodShortfall : '',
+      };
+      cQSf.border = tlThinBorder;
+      styleTlShortfall(cQSf, jr.periodShortfall);
+
+      tlRowIdx += 1;
+    }
+
+    // Quarter TOTAL Row
+    const qaEndRow = tlRowIdx - 1;
+    const qaTotRow = tlSheet.getRow(tlRowIdx);
+    qaTotRow.height = 24;
+    qaTotRow.getCell(1).value = '';
+    qaTotRow.getCell(2).value = `Q${timeline.activeQuarter} TOTAL`;
+    for (let c = 3; c <= qCols; c++) {
+      const col = tlColLetter(c);
+      const cell = qaTotRow.getCell(c);
+      if (qaEndRow >= qaStartRow) {
+        let cached: number | string | undefined;
+        if (c === 12) cached = timeline.quarterRollup.grandTotals.totalManhours;
+        else if (c === 13) cached = timeline.quarterRollup.grandTotals.assignedWh !== null ? timeline.quarterRollup.grandTotals.assignedWh : '';
+        else if (c === 14) cached = timeline.quarterRollup.grandTotals.shortfall !== null ? timeline.quarterRollup.grandTotals.shortfall : '';
+        else {
+          const mIdx = Math.floor((c - 3) / 3);
+          const sub = (c - 3) % 3;
+          const slot = timeline.quarterRollup.monthSlots[mIdx];
+          if (slot?.selectedProject) {
+            cached =
+              sub === 0
+                ? slot.totalManhours
+                : sub === 1
+                ? slot.assignedWh !== null
+                  ? slot.assignedWh
+                  : ''
+                : slot.shortfall !== null
+                ? slot.shortfall
+                : '';
+          } else {
+            cached = '';
+          }
+        }
+        cell.value = {
+          formula: `IF(COUNT(${col}${qaStartRow}:${col}${qaEndRow})>0,SUM(${col}${qaStartRow}:${col}${qaEndRow}),"")`,
+          result: cached,
+        };
+      } else {
+        cell.value = null;
+      }
+    }
+    for (let c = 1; c <= qCols; c++) {
+      const cell = qaTotRow.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.border = tlTotalBorder;
+      if (c >= 3) {
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        cell.numFmt = '#,##0.##';
+      } else {
+        cell.alignment = { horizontal: c === 2 ? 'left' : 'center', vertical: 'middle' };
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // TABLE B: ANNUAL 4-QUARTER CONSOLIDATION (17 COLS: A..Q)
+    // -------------------------------------------------------------------------
+    tlRowIdx += 3; // 2 clean blank rows between Quarter and Annual tables
+    tlSheet.mergeCells(tlRowIdx, 1, tlRowIdx, maxTimelineCols);
+    const yrTitleRow = tlSheet.getRow(tlRowIdx);
+    yrTitleRow.height = 22;
+    const yrTitleCell = yrTitleRow.getCell(1);
+    yrTitleCell.value = `2. Annual Shortfall Consolidation — Calendar Year ${timeline.year} (Q1–Q4 → Annual Total)`;
+    yrTitleCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F172A' } };
+    yrTitleCell.alignment = { horizontal: 'left', vertical: 'middle' };
+    yrTitleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    tlRowIdx += 1;
+
+    const yrGrpRowIdx = tlRowIdx;
+    const yrGrpRow = tlSheet.getRow(yrGrpRowIdx);
+    yrGrpRow.height = 24;
+    const yGroups: Array<{ start: number; end: number; label: string; bg: string }> = [
+      { start: 1, end: 2, label: 'Job Info', bg: 'FF0F172A' },
+      ...([1, 2, 3, 4] as QuarterNumber[]).map((q) => ({
+        start: 3 + (q - 1) * 3,
+        end: 5 + (q - 1) * 3,
+        label:
+          q === timeline.activeQuarter
+            ? `${QUARTER_META[q].label} (Active)`
+            : QUARTER_META[q].label,
+        bg: q === timeline.activeQuarter ? 'FF1D4ED8' : 'FF1E3A8A',
+      })),
+      { start: 15, end: 17, label: `Annual ${timeline.year} Total`, bg: 'FF0F172A' },
+    ];
+    for (const g of yGroups) {
+      tlSheet.mergeCells(yrGrpRowIdx, g.start, yrGrpRowIdx, g.end);
+      for (let c = g.start; c <= g.end; c++) {
+        const cell = yrGrpRow.getCell(c);
+        if (c === g.start) cell.value = g.label;
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.bg } };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF0F172A' } },
+          bottom: { style: 'thin', color: { argb: 'FF475569' } },
+          left: { style: c === g.start ? 'medium' : 'thin', color: { argb: 'FFFFFFFF' } },
+          right: { style: 'thin', color: { argb: 'FF475569' } },
+        };
+      }
+    }
+    tlRowIdx += 1;
+
+    const yrSubRow = tlSheet.getRow(tlRowIdx);
+    yrSubRow.height = 22;
+    const yrSubLabels = [
+      'S.No',
+      'Job No',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+      'Total MH',
+      'Assigned WH',
+      'Shortfall',
+    ];
+    yrSubLabels.forEach((lbl, idx) => {
+      const cIdx = idx + 1;
+      const cell = yrSubRow.getCell(cIdx);
+      cell.value = lbl;
+      cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.alignment = { horizontal: cIdx <= 2 ? 'center' : 'right', vertical: 'middle', wrapText: true };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: cIdx >= 15 ? 'FF1E293B' : 'FF334155' } };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FF475569' } },
+        bottom: { style: 'medium', color: { argb: 'FF0F172A' } },
+        left: { style: cIdx === 3 || cIdx === 6 || cIdx === 9 || cIdx === 12 || cIdx === 15 ? 'medium' : 'thin', color: { argb: 'FF64748B' } },
+        right: { style: 'thin', color: { argb: 'FF475569' } },
+      };
+    });
+    tlRowIdx += 1;
+
+    const yrStartRow = tlRowIdx;
+    for (let i = 0; i < timeline.yearlyRollup.jobRows.length; i++) {
+      const jr = timeline.yearlyRollup.jobRows[i];
+      const row = tlSheet.getRow(tlRowIdx);
+      row.height = 21;
+
+      const cSno = row.getCell(1);
+      cSno.value = i + 1;
+      cSno.alignment = { horizontal: 'center', vertical: 'middle' };
+      cSno.font = { name: 'Calibri', size: 10 };
+      cSno.border = tlThinBorder;
+
+      const cJob = row.getCell(2);
+      cJob.value = jr.jobNumber;
+      cJob.alignment = { horizontal: 'left', vertical: 'middle' };
+      cJob.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cJob.border = tlThinBorder;
+
+      const yMhRefs: string[] = [];
+      const yAwhRefs: string[] = [];
+      const ySfRefs: string[] = [];
+
+      ([1, 2, 3, 4] as QuarterNumber[]).forEach((q) => {
+        const baseCol = 3 + (q - 1) * 3;
+        const qCell = jr.byQuarter[q];
+        const mhCol = tlColLetter(baseCol);
+        const awhCol = tlColLetter(baseCol + 1);
+        const sfCol = tlColLetter(baseCol + 2);
+
+        yMhRefs.push(`${mhCol}${tlRowIdx}`);
+        yAwhRefs.push(`${awhCol}${tlRowIdx}`);
+        ySfRefs.push(`${sfCol}${tlRowIdx}`);
+
+        const linkedActiveQRow =
+          q === timeline.activeQuarter ? quarterJobRowMap.get(jr.jobNumber) : undefined;
+
+        const cMh = row.getCell(baseCol);
+        cMh.value =
+          linkedActiveQRow !== undefined
+            ? { formula: `L${linkedActiveQRow}`, result: qCell?.hasData ? qCell.totalManhours : '' }
+            : qCell?.hasData
+            ? qCell.totalManhours
+            : null;
+        cMh.alignment = { horizontal: 'right', vertical: 'middle' };
+        cMh.numFmt = '#,##0.##';
+        cMh.font = { name: 'Calibri', size: 10 };
+        cMh.border = tlGroupLeftBorder;
+
+        const cAwh = row.getCell(baseCol + 1);
+        cAwh.value =
+          linkedActiveQRow !== undefined
+            ? {
+                formula: `M${linkedActiveQRow}`,
+                result: qCell && qCell.assignedWh !== null ? qCell.assignedWh : '',
+              }
+            : qCell && qCell.assignedWh !== null
+            ? qCell.assignedWh
+            : null;
+        cAwh.alignment = { horizontal: 'right', vertical: 'middle' };
+        cAwh.numFmt = '#,##0.##';
+        cAwh.font = { name: 'Calibri', size: 10 };
+        cAwh.border = tlThinBorder;
+
+        const cSf = row.getCell(baseCol + 2);
+        cSf.value =
+          linkedActiveQRow !== undefined
+            ? {
+                formula: `N${linkedActiveQRow}`,
+                result: qCell && qCell.shortfall !== null ? qCell.shortfall : '',
+              }
+            : qCell && qCell.shortfall !== null
+            ? qCell.shortfall
+            : null;
+        cSf.border = tlThinBorder;
+        styleTlShortfall(cSf, qCell ? qCell.shortfall : null);
+      });
+
+      // Annual Total columns (Cols 15..17: O, P, Q)
+      const cYrMh = row.getCell(15);
+      cYrMh.value = {
+        formula: `IF(COUNT(${yMhRefs.join(',')})>0,SUM(${yMhRefs.join(',')}),"")`,
+        result: jr.periodTotalManhours,
+      };
+      cYrMh.alignment = { horizontal: 'right', vertical: 'middle' };
+      cYrMh.numFmt = '#,##0.##';
+      cYrMh.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E3A8A' } };
+      cYrMh.border = tlGroupLeftBorder;
+
+      const cYrAwh = row.getCell(16);
+      cYrAwh.value = {
+        formula: `IF(COUNT(${yAwhRefs.join(',')})>0,SUM(${yAwhRefs.join(',')}),"")`,
+        result: jr.periodAssignedWh !== null ? jr.periodAssignedWh : '',
+      };
+      cYrAwh.alignment = { horizontal: 'right', vertical: 'middle' };
+      cYrAwh.numFmt = '#,##0.##';
+      cYrAwh.font = { name: 'Calibri', size: 10, bold: true };
+      cYrAwh.border = tlThinBorder;
+
+      const cYrSf = row.getCell(17);
+      cYrSf.value = {
+        formula: `IF(COUNT(${ySfRefs.join(',')})>0,SUM(${ySfRefs.join(',')}),"")`,
+        result: jr.periodShortfall !== null ? jr.periodShortfall : '',
+      };
+      cYrSf.border = tlThinBorder;
+      styleTlShortfall(cYrSf, jr.periodShortfall);
+
+      tlRowIdx += 1;
+    }
+
+    // Annual TOTAL Row
+    const yrEndRow = tlRowIdx - 1;
+    const yrTotRow = tlSheet.getRow(tlRowIdx);
+    yrTotRow.height = 24;
+    yrTotRow.getCell(1).value = '';
+    yrTotRow.getCell(2).value = `ANNUAL ${timeline.year} TOTAL`;
+    for (let c = 3; c <= maxTimelineCols; c++) {
+      const col = tlColLetter(c);
+      const cell = yrTotRow.getCell(c);
+      if (yrEndRow >= yrStartRow) {
+        let cached: number | string | undefined;
+        if (c === 15) cached = timeline.yearlyRollup.grandTotals.totalManhours;
+        else if (c === 16) cached = timeline.yearlyRollup.grandTotals.assignedWh !== null ? timeline.yearlyRollup.grandTotals.assignedWh : '';
+        else if (c === 17) cached = timeline.yearlyRollup.grandTotals.shortfall !== null ? timeline.yearlyRollup.grandTotals.shortfall : '';
+        else {
+          const qIdx = Math.floor((c - 3) / 3);
+          const sub = (c - 3) % 3;
+          const qs = timeline.yearlyRollup.quarterSummaries[qIdx];
+          if (qs && qs.monthsCovered > 0) {
+            cached =
+              sub === 0
+                ? qs.totalManhours
+                : sub === 1
+                ? qs.assignedWh !== null
+                  ? qs.assignedWh
+                  : ''
+                : qs.shortfall !== null
+                ? qs.shortfall
+                : '';
+          } else {
+            cached = '';
+          }
+        }
+        cell.value = {
+          formula: `IF(COUNT(${col}${yrStartRow}:${col}${yrEndRow})>0,SUM(${col}${yrStartRow}:${col}${yrEndRow}),"")`,
+          result: cached,
+        };
+      } else {
+        cell.value = null;
+      }
+    }
+    for (let c = 1; c <= maxTimelineCols; c++) {
+      const cell = yrTotRow.getCell(c);
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+      cell.border = tlTotalBorder;
+      if (c >= 3) {
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        cell.numFmt = '#,##0.##';
+      } else {
+        cell.alignment = { horizontal: c === 2 ? 'left' : 'center', vertical: 'middle' };
+      }
+    }
+
+    // Column widths & freeze panes for Sheet 2
+    tlSheet.getColumn(1).width = 7;
+    tlSheet.getColumn(2).width = 16;
+    for (let c = 3; c <= maxTimelineCols; c++) {
+      tlSheet.getColumn(c).width = c >= 15 ? 14 : 13;
+    }
+    tlSheet.views = [{ state: 'frozen', xSplit: 2, ySplit: 5, showGridLines: true }];
 
     // Configure workbook and worksheet view to open on the primary output worksheet
     workbook.views = [
@@ -3018,9 +3543,9 @@ export class ExcelService {
           details: `Master summary TOTAL row is intact with live sum formulas (=SUM(F4:F${lastDataRow}), etc.) and guidelines attached.`,
         },
         {
-          name: 'Single-Sheet Workbook Layout',
+          name: 'Shortfall Timeline Sheet 2',
           status: 'PASS',
-          details: `Exported workbook contains only "${primarySheetName}" (no Sheet 2 attached).`,
+          details: `Attached "${timelineSheetName}" with Active Quarter (Q${timeline.activeQuarter}) 3-month breakdown and Calendar Year ${timeline.year} (Q1–Q4) Annual shortfall consolidation using live formulas.`,
         },
         {
           name: 'Cell-Level Readback Verification',
@@ -3381,18 +3906,18 @@ export class ExcelService {
     const jobSheet = workbook.addWorksheet('Job_Wise_Shortfall');
 
     const isQuarterly = rollup.mode === 'QUARTERLY';
-    const subPeriods: Array<{ key: string; label: string; quarter?: QuarterNumber }> = isQuarterly
-      ? rollup.monthSlots.map((s) => ({ key: s.monthKey, label: s.monthName }))
-      : ([1, 2, 3, 4] as QuarterNumber[]).map((q) => ({ key: `Q${q}`, label: `Q${q}`, quarter: q }));
+    const subPeriods: Array<{ key: string; label: string; groupLabel: string; quarter?: QuarterNumber }> = isQuarterly
+      ? rollup.monthSlots.map((s) => ({ key: s.monthKey, label: s.monthName, groupLabel: s.shortLabel }))
+      : ([1, 2, 3, 4] as QuarterNumber[]).map((q) => ({
+          key: `Q${q}`,
+          label: `Q${q}`,
+          groupLabel: QUARTER_META[q].label,
+          quarter: q,
+        }));
 
-    const jobHeaders: string[] = ['S.No', 'Job No', 'Active Months'];
-    for (const sp of subPeriods) {
-      jobHeaders.push(`${sp.label} MH`, `${sp.label} Assigned WH`, `${sp.label} Shortfall`);
-    }
-    const periodPrefix = isQuarterly ? `Q${rollup.quarter}` : `Year ${rollup.year}`;
-    jobHeaders.push(`${periodPrefix} Total MH`, `${periodPrefix} Assigned WH`, `${periodPrefix} Shortfall`);
+    const periodPrefix = isQuarterly ? `Q${rollup.quarter} ${rollup.year}` : `Annual ${rollup.year}`;
+    const jobColCount = 3 + (subPeriods.length + 1) * 3;
 
-    const jobColCount = jobHeaders.length;
     jobSheet.mergeCells(1, 1, 1, jobColCount);
     const jR1 = jobSheet.getRow(1);
     jR1.height = 28;
@@ -3411,9 +3936,44 @@ export class ExcelService {
     jC2.alignment = { horizontal: 'center', vertical: 'middle' };
     jC2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE0B2' } };
 
-    styleHeaderRow(jobSheet.getRow(3), jobHeaders, 'FF1E3A8A');
+    // Row 3: Merged Period Group Headers
+    const jGrpRow = jobSheet.getRow(3);
+    jGrpRow.height = 23;
+    const jGroups: Array<{ start: number; end: number; label: string; bg: string }> = [
+      { start: 1, end: 3, label: 'Job Info', bg: 'FF0F172A' },
+      ...subPeriods.map((sp, idx) => ({
+        start: 4 + idx * 3,
+        end: 6 + idx * 3,
+        label: sp.groupLabel,
+        bg: 'FF1E3A8A',
+      })),
+      { start: jobColCount - 2, end: jobColCount, label: `${periodPrefix} Total`, bg: 'FF0F172A' },
+    ];
+    for (const g of jGroups) {
+      jobSheet.mergeCells(3, g.start, 3, g.end);
+      for (let c = g.start; c <= g.end; c++) {
+        const cell = jGrpRow.getCell(c);
+        if (c === g.start) cell.value = g.label;
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: g.bg } };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF0F172A' } },
+          bottom: { style: 'thin', color: { argb: 'FF475569' } },
+          left: { style: c === g.start ? 'medium' : 'thin', color: { argb: 'FFFFFFFF' } },
+          right: { style: 'thin', color: { argb: 'FF475569' } },
+        };
+      }
+    }
 
-    const jStartRow = 4;
+    // Row 4: Metric Sub-Headers
+    const jobSubHeaders: string[] = ['S.No', 'Job No', 'Active Months'];
+    for (let i = 0; i < subPeriods.length + 1; i++) {
+      jobSubHeaders.push('Total MH', 'Assigned WH', 'Shortfall');
+    }
+    styleHeaderRow(jobSheet.getRow(4), jobSubHeaders, 'FF334155');
+
+    const jStartRow = 5;
     let jRowIdx = jStartRow;
 
     for (let i = 0; i < rollup.jobRows.length; i++) {
@@ -3575,7 +4135,7 @@ export class ExcelService {
     for (let c = 4; c <= jobColCount; c++) {
       jobSheet.getColumn(c).width = c >= jobColCount - 2 ? 16 : 13;
     }
-    jobSheet.views = [{ state: 'frozen', xSplit: 2, ySplit: 3 }];
+    jobSheet.views = [{ state: 'frozen', xSplit: 2, ySplit: 4 }];
 
     // =========================================================================
     // SHEET 3: INCLUDED PROJECTS & FETCHED SOURCES
